@@ -22,8 +22,11 @@ use super::{
 };
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
-/// Well above the client's 40 inputs a second, so only a flood hits it.
-const MAX_MESSAGES_PER_SECOND: u32 = 60;
+/// A socket's message budget is a bucket of `MESSAGE_BURST` data messages that refills at
+/// `MESSAGES_PER_SECOND`, well above the client's 40 inputs a second. The burst lets through about 5 s of
+/// input that queued up behind a stalled connection, while a flood empties it.
+const MESSAGES_PER_SECOND: f64 = 60.0;
+const MESSAGE_BURST: f64 = 200.0;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
@@ -263,26 +266,22 @@ impl Game {
         meter.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         meter.reset();
         let mut was_alive = true;
-        let (mut window, mut received) = (Instant::now(), 0);
+        let mut budget = Budget::full();
 
         loop {
             tokio::select! {
                 message = socket.recv() => {
-                    if window.elapsed() >= Duration::from_secs(1) {
-                        (window, received) = (Instant::now(), 0);
-                    }
-                    received += 1;
-                    if received > MAX_MESSAGES_PER_SECOND {
+                    if matches!(message, Some(Ok(Message::Binary(_) | Message::Text(_)))) && !budget.spend() {
                         return close(socket, close_code::POLICY, "slow down").await;
                     }
                     match message {
-                    Some(Ok(Message::Binary(data))) => match decode_input(&data) {
-                        Ok(input) => controls.set(input),
-                        Err(_) => return close(socket, close_code::UNSUPPORTED, "malformed input").await,
-                    },
-                    Some(Ok(Message::Close(_))) => return flush_close(socket).await,
-                    Some(Ok(_)) => {}
-                    _ => return,
+                        Some(Ok(Message::Binary(data))) => match decode_input(&data) {
+                            Ok(input) => controls.set(input),
+                            Err(_) => return close(socket, close_code::UNSUPPORTED, "malformed input").await,
+                        },
+                        Some(Ok(Message::Close(_))) => return flush_close(socket).await,
+                        Some(Ok(_)) => {}
+                        _ => return,
                     }
                 },
                 changed = ticks.changed() => {
@@ -603,6 +602,34 @@ async fn write_link(sink: &mut SplitSink<WebSocket, Message>, mut queued: mpsc::
 /// When a pong's ping was sent, as written by `write_link`.
 fn ping_time(payload: &[u8]) -> Option<Duration> {
     Some(Duration::from_nanos(u64::from_le_bytes(payload.try_into().ok()?)))
+}
+
+/// A player socket's message budget, as `MESSAGE_BURST` describes.
+struct Budget {
+    left: f64,
+    filled: Instant,
+}
+
+impl Budget {
+    fn full() -> Self {
+        Self {
+            left: MESSAGE_BURST,
+            filled: Instant::now(),
+        }
+    }
+
+    /// Spends one message, refilling first for the time since the last one. False when the budget is empty.
+    fn spend(&mut self) -> bool {
+        let now = Instant::now();
+        self.left = (self.left + (now - self.filled).as_secs_f64() * MESSAGES_PER_SECOND).min(MESSAGE_BURST);
+        self.filled = now;
+        if self.left < 1.0 {
+            return false;
+        }
+        self.left -= 1.0;
+
+        true
+    }
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {

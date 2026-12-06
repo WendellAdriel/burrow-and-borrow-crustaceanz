@@ -78,7 +78,7 @@ async fn a_socket_that_floods_the_server_is_closed(app: Application) {
     let address = serve(app).await;
     let mut socket = joined(address).await;
 
-    for _ in 0..61 {
+    for _ in 0..300 {
         if socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.is_err() {
             break;
         }
@@ -100,17 +100,26 @@ async fn a_socket_that_floods_the_server_is_closed(app: Application) {
     assert_eq!((u16::from(frame.code), frame.reason.as_str()), (1008, "slow down"));
 }
 
+/// A stalled connection delivers its queued input at once, and play then goes on at the client's pace.
 #[laravel::test]
-async fn a_socket_at_the_clients_pace_stays_open(app: Application) {
+async fn a_socket_that_catches_up_after_a_stall_stays_open(app: Application) {
     let address = serve(app).await;
     let mut socket = joined(address).await;
+
+    for _ in 0..200 {
+        socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
+    }
+    let next = tokio::time::timeout(std::time::Duration::from_millis(1100), socket.next()).await;
+    assert!(next.is_err(), "a 200 message burst ended the socket with {next:?}");
 
     for _ in 0..60 {
         socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
     }
-
     let next = tokio::time::timeout(std::time::Duration::from_millis(300), socket.next()).await;
-    assert!(next.is_err(), "60 messages in a second ended the socket with {next:?}");
+    assert!(
+        next.is_err(),
+        "60 more messages a second later ended the socket with {next:?}"
+    );
 }
 
 #[laravel::test]
