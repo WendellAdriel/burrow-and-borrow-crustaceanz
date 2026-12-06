@@ -19,6 +19,6 @@ pub struct Arena {
     pub max_players: usize,
 
     /// The sockets one IP address may hold at once.
-    #[env("ARENA_MAX_PER_IP", default = 5)]
+    #[env("ARENA_MAX_PER_IP", default = 20)]
     pub max_per_address: usize,
 }

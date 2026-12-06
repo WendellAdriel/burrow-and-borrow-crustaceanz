@@ -22,6 +22,8 @@ use super::{
 };
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Well above the client's 40 inputs a second, so only a flood hits it.
+const MAX_MESSAGES_PER_SECOND: u32 = 60;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
@@ -261,10 +263,19 @@ impl Game {
         meter.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         meter.reset();
         let mut was_alive = true;
+        let (mut window, mut received) = (Instant::now(), 0);
 
         loop {
             tokio::select! {
-                message = socket.recv() => match message {
+                message = socket.recv() => {
+                    if window.elapsed() >= Duration::from_secs(1) {
+                        (window, received) = (Instant::now(), 0);
+                    }
+                    received += 1;
+                    if received > MAX_MESSAGES_PER_SECOND {
+                        return close(socket, close_code::POLICY, "slow down").await;
+                    }
+                    match message {
                     Some(Ok(Message::Binary(data))) => match decode_input(&data) {
                         Ok(input) => controls.set(input),
                         Err(_) => return close(socket, close_code::UNSUPPORTED, "malformed input").await,
@@ -272,6 +283,7 @@ impl Game {
                     Some(Ok(Message::Close(_))) => return flush_close(socket).await,
                     Some(Ok(_)) => {}
                     _ => return,
+                    }
                 },
                 changed = ticks.changed() => {
                     if changed.is_err() {

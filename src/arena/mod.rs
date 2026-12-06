@@ -9,6 +9,7 @@ mod geometry;
 mod link;
 mod map;
 mod messages;
+mod names;
 mod peer;
 #[cfg(test)]
 mod tests;

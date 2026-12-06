@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::engine::{TIME_SLACK, active};
+use super::names::is_offensive;
 use super::{
     CRUSTACEAN_BIT, FLAG_HUMAN, FLAG_PROTECTED, FLAG_RAPID, FLAG_SHIELD, FLAG_SPEED, Faction, Input, Player, cut_name,
 };
@@ -124,12 +125,12 @@ impl Fighter {
     }
 }
 
-/// Trims a join name, drops control characters, falls back to a generated name, and cuts it to
-/// `MAX_NAME_BYTES` without splitting a character.
+/// Trims a join name, drops control characters, falls back to a placeholder name when nothing is left
+/// or the name is offensive, and cuts it to `MAX_NAME_BYTES` without splitting a character.
 pub(super) fn clean_name(name: &str) -> String {
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     let name = cut_name(name.trim()).trim();
-    if name.is_empty() {
+    if name.is_empty() || is_offensive(name) {
         return ANONYMOUS_NAME.to_owned();
     }
 
