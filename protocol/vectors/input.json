@@ -1,0 +1,101 @@
+{
+    "cases": [
+        {
+            "name": "keyboard walks and fires",
+            "value": {
+                "fire": true,
+                "special": false,
+                "moveAngle": 1.5707963267948966,
+                "movePower": 255,
+                "aimAngle": 0.3
+            },
+            "decoded": {
+                "fire": true,
+                "special": false,
+                "moveAngle": 1.5707963267948966,
+                "movePower": 255,
+                "aimAngle": 0.2999891178308857
+            },
+            "hex": "01010040ff390c"
+        },
+        {
+            "name": "standing still uses the special",
+            "value": {
+                "fire": false,
+                "special": true,
+                "moveAngle": 0,
+                "movePower": 0,
+                "aimAngle": -2.5
+            },
+            "decoded": {
+                "fire": false,
+                "special": true,
+                "moveAngle": 0,
+                "movePower": 0,
+                "aimAngle": -2.5000051890566235
+            },
+            "hex": "0102000000249a"
+        },
+        {
+            "name": "touch joystick at half power aims at pi",
+            "value": {
+                "fire": false,
+                "special": false,
+                "moveAngle": -0.75,
+                "movePower": 128,
+                "aimAngle": 3.141592653589793
+            },
+            "decoded": {
+                "fire": false,
+                "special": false,
+                "moveAngle": -0.7500207314768357,
+                "movePower": 128,
+                "aimAngle": -3.141592653589793
+            },
+            "hex": "010071e1800080"
+        },
+        {
+            "name": "aim on a negative half unit rounds away from zero",
+            "value": {
+                "fire": true,
+                "special": false,
+                "moveAngle": 0,
+                "movePower": 255,
+                "aimAngle": -0.095921736142474
+            },
+            "decoded": {
+                "fire": true,
+                "special": false,
+                "moveAngle": 0,
+                "movePower": 255,
+                "aimAngle": -0.09596967304209543
+            },
+            "hex": "01010000ff17fc"
+        },
+        {
+            "name": "decoders ignore unknown button bits",
+            "decoded": {
+                "fire": true,
+                "special": false,
+                "moveAngle": 1.5707963267948966,
+                "movePower": 255,
+                "aimAngle": 0.2999891178308857
+            },
+            "hex": "01fd0040ff390c"
+        }
+    ],
+    "invalid": [
+        {
+            "name": "too short",
+            "hex": "01010040ff39"
+        },
+        {
+            "name": "too long",
+            "hex": "01010040ff390c00"
+        },
+        {
+            "name": "wrong kind",
+            "hex": "02010040ff390c"
+        }
+    ]
+}

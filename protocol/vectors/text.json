@@ -1,0 +1,115 @@
+{
+    "client": [
+        {
+            "type": "join",
+            "name": "Ada"
+        }
+    ],
+    "server": [
+        {
+            "type": "welcome",
+            "protocol": 1,
+            "id": 7,
+            "faction": "gopherz",
+            "name": "Ada"
+        },
+        {
+            "type": "death",
+            "killer": "Ferris #3",
+            "killerFaction": "crustaceanz"
+        },
+        {
+            "type": "scores",
+            "factions": {
+                "gopherz": {
+                    "score": 120,
+                    "players": 21,
+                    "humans": 1
+                },
+                "crustaceanz": {
+                    "score": 95,
+                    "players": 20,
+                    "humans": 0
+                }
+            },
+            "top": [
+                {
+                    "name": "Ada",
+                    "faction": "gopherz",
+                    "score": 31,
+                    "bot": false
+                },
+                {
+                    "name": "Ferris #3",
+                    "faction": "crustaceanz",
+                    "score": 22,
+                    "bot": true
+                }
+            ]
+        },
+        {
+            "type": "meter",
+            "gopherz": {
+                "runtime": "go1.27.4",
+                "rssBytes": 41943040,
+                "cpuPercent": 12.5,
+                "stepMicros": 85.25,
+                "tasks": 64,
+                "bytesPerSecond": 180000,
+                "players": 23
+            },
+            "crustaceanz": {
+                "runtime": "rust1.100.1",
+                "rssBytes": 18874368,
+                "cpuPercent": 9.75,
+                "stepMicros": 61.5,
+                "tasks": 31,
+                "bytesPerSecond": 176000,
+                "players": 21
+            },
+            "linkRttMillis": 44.5
+        },
+        {
+            "type": "meter",
+            "gopherz": {
+                "runtime": "go1.27.4",
+                "rssBytes": 41943040,
+                "cpuPercent": 12.5,
+                "stepMicros": 85.25,
+                "tasks": 64,
+                "bytesPerSecond": 180000,
+                "players": 23
+            }
+        }
+    ],
+    "link": [
+        {
+            "type": "hello",
+            "protocol": 1,
+            "faction": "crustaceanz"
+        },
+        {
+            "type": "scores",
+            "players": [
+                {
+                    "id": 2147483651,
+                    "name": "Ferris #3",
+                    "score": 22,
+                    "bot": true
+                }
+            ]
+        },
+        {
+            "type": "meter",
+            "meter": {
+                "runtime": "rust1.100.1",
+                "rssBytes": 18874368,
+                "cpuPercent": 9.75,
+                "stepMicros": 61.5,
+                "tasks": 31,
+                "bytesPerSecond": 176000,
+                "players": 21
+            }
+        }
+    ]
+}
