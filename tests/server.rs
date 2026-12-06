@@ -1,8 +1,11 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
+use app::arena::Game;
 use app::testing::{CLIENT_URL, LINK_SECRET};
 use futures_util::{SinkExt, StreamExt};
 use laravel::testing::prelude::*;
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::{Error, Message};
@@ -13,15 +16,60 @@ async fn the_home_page_redirects_to_the_client(app: Application) {
 }
 
 #[laravel::test]
-async fn the_game_socket_echoes_messages_from_the_client(app: Application) {
+async fn the_step_tick_advances_the_arena(app: Application) {
+    app.tick("arena-step").await.unwrap();
+    app.tick("arena-meter").await.unwrap();
+
+    assert_eq!(app.resolve::<Game>().await.meter().unwrap().players, 20, "the 20 bots");
+}
+
+#[laravel::test]
+async fn a_player_joins_and_receives_frames(app: Application) {
+    let game = Arc::<Game>::from(app.resolve::<Game>().await);
     let address = serve(app).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", Some(CLIENT_URL), None))
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
         .await
         .unwrap();
 
-    socket.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+    socket
+        .send(Message::text(r#"{"type":"join","name":"  Ferris  "}"#))
+        .await
+        .unwrap();
+    let welcome: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(
+        (
+            &welcome["type"],
+            &welcome["name"],
+            &welcome["faction"],
+            &welcome["protocol"]
+        ),
+        (&json!("welcome"), &json!("Ferris"), &json!("crustaceanz"), &json!(1)),
+    );
+    assert_ne!(
+        welcome["id"].as_u64().unwrap() & 0x8000_0000,
+        0,
+        "Crustaceanz IDs carry the top bit"
+    );
 
-    assert_eq!(socket.next().await.unwrap().unwrap(), Message::binary(vec![1, 2, 3]));
+    game.step();
+
+    let frame = socket.next().await.unwrap().unwrap();
+    assert!(
+        matches!(&frame, Message::Binary(data) if data.first() == Some(&1)),
+        "got {frame:?}"
+    );
+}
+
+#[laravel::test]
+async fn a_socket_that_does_not_join_first_is_closed(app: Application) {
+    let address = serve(app).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
+        .await
+        .unwrap();
+
+    socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
+
+    assert!(matches!(socket.next().await, Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1008));
 }
 
 #[laravel::test]
