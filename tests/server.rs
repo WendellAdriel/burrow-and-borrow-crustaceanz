@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 #[laravel::test]
 async fn the_home_page_redirects_to_the_client(app: Application) {
@@ -183,6 +184,27 @@ async fn the_link_carries_ticks_both_ways(app: Application) {
 }
 
 #[laravel::test]
+async fn a_new_link_session_ends_the_old_one(app: Application) {
+    let game = Arc::<Game>::from(app.resolve::<Game>().await);
+    let address = serve(app).await;
+    let mut old = link(address).await;
+
+    let _new = link(address).await;
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match old.next().await {
+                Some(Ok(Message::Binary(_) | Message::Ping(_))) => game.step(),
+                _ => return,
+            }
+        }
+    });
+    assert!(ended.await.is_ok(), "the old session is still open");
+    game.measure().unwrap();
+    assert!(game.stats().link_up, "ending the old session dropped the new one");
+}
+
+#[laravel::test]
 async fn the_link_probe_echoes_with_the_shared_secret(app: Application) {
     let address = serve(app).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/link/probe", None, Some(LINK_SECRET)))
@@ -225,6 +247,19 @@ async fn serve(app: Application) -> SocketAddr {
     let router = app.into_router().into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, router).await });
     address
+}
+
+/// Opens a link session as the Gopherz server would.
+async fn link(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/link", None, Some(LINK_SECRET)))
+        .await
+        .unwrap();
+    socket.next().await.unwrap().unwrap();
+    socket
+        .send(Message::text(r#"{"type":"hello","protocol":1,"faction":"gopherz"}"#))
+        .await
+        .unwrap();
+    socket
 }
 
 fn request(address: SocketAddr, path: &str, origin: Option<&str>, secret: Option<&str>) -> Request {

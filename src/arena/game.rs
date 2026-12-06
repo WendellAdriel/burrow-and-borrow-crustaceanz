@@ -9,14 +9,16 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
-use tokio::sync::{mpsc, watch};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{MissedTickBehavior, timeout};
 
 use super::bots::BOT_WANDER_TIME;
 use super::engine::{TICK_RATE, World};
 use super::{
-    ClientMessage, Faction, FactionScore, FactionScores, LinkMessage, Map, Meter, Meters, PROTOCOL_VERSION,
-    ServerMessage, Stats, decode_input, decode_link_tick, encode_frame,
+    ClientMessage, Faction, LinkMessage, Map, Meter, PROTOCOL_VERSION, ServerMessage, Stats, decode_input,
+    decode_link_tick, encode_frame,
 };
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,11 +53,12 @@ struct Readings {
     messages: Arc<[String]>,
 }
 
-/// The live link session's outbox. Dropping it ends the session.
+/// The live link session: its outbox, and the signal that ends its task.
 #[derive(Debug)]
 struct Link {
     session: u64,
     out: mpsc::Sender<Message>,
+    stop: Arc<Notify>,
 }
 
 /// The Crustaceanz side of the shared arena, registered as a singleton.
@@ -204,25 +207,7 @@ impl Game {
     /// The latest snapshot of the shared arena for `GET /stats`.
     pub fn stats(&self) -> Stats {
         let readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
-        readings.stats.clone().unwrap_or_else(|| {
-            let empty = || FactionScore {
-                score: 0,
-                players: 0,
-                humans: 0,
-            };
-            Stats {
-                link_up: false,
-                link_rtt_millis: None,
-                factions: FactionScores {
-                    gopherz: empty(),
-                    crustaceanz: empty(),
-                },
-                meters: Meters {
-                    gopherz: None,
-                    crustaceanz: None,
-                },
-            }
-        })
+        readings.stats.clone().unwrap_or_default()
     }
 
     fn meter_messages(&self) -> Arc<[String]> {
@@ -324,8 +309,9 @@ impl Game {
     }
 
     /// Runs a link session with the Gopherz server over `socket` until either side drops it. A new
-    /// session replaces the old one. This task is the socket's only reader and writer: it relays
-    /// what the step queues, pings once a second to time the link, and applies the peer's messages.
+    /// session replaces the old one. The writer relays what the step queues and pings once a second
+    /// to time the link, and the reader applies the peer's messages, so a slow write never holds up
+    /// reading.
     pub async fn attach(self: Arc<Self>, mut socket: WebSocket) {
         let hello = LinkMessage::Hello {
             protocol: PROTOCOL_VERSION,
@@ -338,85 +324,101 @@ impl Game {
             return;
         }
 
-        let session = self.sessions.fetch_add(1, Ordering::Relaxed);
-        let (out, mut queued) = mpsc::channel(LINK_BACKLOG);
-        self.write().open(session);
-        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = Some(Link { session, out });
+        let (session, queued, stop) = self.open_link();
         tracing::info!(session, "arena link up");
-
-        let mut pings = tokio::time::interval(PING_INTERVAL);
-        pings.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut pinged_at = None;
-        loop {
-            tokio::select! {
-                message = queued.recv() => {
-                    // A newer session or falling behind dropped this session's outbox.
-                    let Some(message) = message else { break };
-                    if !send_within(&mut socket, message).await {
-                        break;
-                    }
-                },
-                _ = pings.tick() => {
-                    if !send_within(&mut socket, Message::Ping(Default::default())).await {
-                        break;
-                    }
-                    pinged_at = Some(Instant::now());
-                },
-                message = socket.recv() => match message {
-                    Some(Ok(Message::Binary(data))) => match decode_link_tick(&data) {
-                        Ok(tick) => self.write().receive(tick),
-                        Err(_) => {
-                            close_ref(&mut socket, close_code::UNSUPPORTED, "malformed tick").await;
-                            break;
-                        }
-                    },
-                    Some(Ok(Message::Text(text))) => self.receive_text(&text),
-                    Some(Ok(Message::Pong(_))) => {
-                        if let Some(at) = pinged_at.take() {
-                            self.write().peer.rtt_millis = Some(at.elapsed().as_secs_f64() * 1000.0);
-                        }
-                    },
-                    Some(Ok(Message::Close(_))) => {
-                        let _ = socket.recv().await;
-                        break;
-                    },
-                    Some(Ok(_)) => {},
-                    _ => break,
-                },
-            }
+        let (mut sink, stream) = socket.split();
+        let ended = tokio::select! {
+            () = write_link(&mut sink, queued) => None,
+            ended = self.read_link(session, stream) => ended,
+            () = stop.notified() => None,
+        };
+        if let Some(reason) = ended {
+            let frame = CloseFrame {
+                code: close_code::UNSUPPORTED,
+                reason: reason.into(),
+            };
+            let _ = timeout(WRITE_TIMEOUT, sink.send(Message::Close(Some(frame)))).await;
         }
 
-        {
-            let mut link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
-            if link.as_ref().is_some_and(|link| link.session == session) {
-                *link = None;
-            }
-        }
-        self.write().close_link(session);
+        self.close_link(session);
         tracing::info!(session, "arena link down");
     }
 
-    /// Hands a message to the live link session without waiting. A peer too far behind loses the link.
-    fn send_link(&self, message: Message) {
+    /// Starts a session in the world and publishes its outbox in one step, ending any other.
+    fn open_link(&self) -> (u64, mpsc::Receiver<Message>, Arc<Notify>) {
+        let session = self.sessions.fetch_add(1, Ordering::Relaxed);
+        let (out, queued) = mpsc::channel(LINK_BACKLOG);
+        let stop = Arc::new(Notify::new());
         let mut link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(current) = link.as_ref() else {
-            return;
-        };
-        if current.out.try_send(message).is_ok() {
-            return;
+        if let Some(old) = link.take() {
+            old.stop.notify_one();
         }
-        let session = current.session;
-        *link = None;
+        self.write().open(session);
+        *link = Some(Link {
+            session,
+            out,
+            stop: Arc::clone(&stop),
+        });
+
+        (session, queued, stop)
+    }
+
+    /// Ends `session` and its task if it is still the live one.
+    fn close_link(&self, session: u64) {
+        let mut link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(current) = link.take_if(|current| current.session == session) {
+            current.stop.notify_one();
+        }
         drop(link);
         self.write().close_link(session);
     }
 
-    fn receive_text(&self, text: &str) {
-        match serde_json::from_str::<LinkMessage>(text) {
-            Ok(LinkMessage::Scores { players }) => self.write().peer.scores = players,
-            Ok(LinkMessage::Meter { meter }) => self.write().peer.meter = Some(meter),
-            _ => {}
+    /// Applies the peer's messages until the link drops. Returns why it closes the link itself.
+    async fn read_link(&self, session: u64, mut stream: SplitStream<WebSocket>) -> Option<&'static str> {
+        let started = Instant::now();
+        while let Some(Ok(message)) = stream.next().await {
+            let mut world = self.write();
+            // A session that was replaced or fell behind must not touch the next one's state.
+            if world.peer.session != Some(session) {
+                return None;
+            }
+            match message {
+                Message::Binary(data) => match decode_link_tick(&data) {
+                    Ok(tick) => world.receive(tick),
+                    Err(_) => return Some("malformed tick"),
+                },
+                Message::Text(text) => match serde_json::from_str::<LinkMessage>(&text) {
+                    Ok(LinkMessage::Scores { players }) => world.peer.scores = players,
+                    Ok(LinkMessage::Meter { meter }) => world.peer.meter = Some(meter),
+                    _ => {}
+                },
+                Message::Pong(payload) => {
+                    if let Some(sent) = ping_time(&payload) {
+                        let rtt = started.elapsed().saturating_sub(sent);
+                        world.peer.rtt_millis = Some(rtt.as_secs_f64() * 1000.0);
+                    }
+                }
+                Message::Close(_) => return None,
+                Message::Ping(_) => {}
+            }
         }
+
+        None
+    }
+
+    /// Hands a message to the live link session without waiting. A peer too far behind loses the link.
+    fn send_link(&self, message: Message) {
+        let session = {
+            let link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(current) = link.as_ref() else {
+                return;
+            };
+            if current.out.try_send(message).is_ok() {
+                return;
+            }
+            current.session
+        };
+        self.close_link(session);
     }
 
     fn join(self: &Arc<Self>, name: &str) -> Option<Player> {
@@ -561,6 +563,34 @@ async fn read_hello(socket: &mut WebSocket) -> bool {
 
 async fn send_within(socket: &mut WebSocket, message: Message) -> bool {
     matches!(timeout(WRITE_TIMEOUT, socket.send(message)).await, Ok(Ok(())))
+}
+
+/// Writes what the step queues and pings once a second until a write fails or the outbox closes.
+/// Each ping carries the time it was sent since the writer started, so its pong times itself.
+async fn write_link(sink: &mut SplitSink<WebSocket, Message>, mut queued: mpsc::Receiver<Message>) {
+    let started = Instant::now();
+    let mut pings = tokio::time::interval(PING_INTERVAL);
+    pings.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        let message = tokio::select! {
+            message = queued.recv() => match message {
+                Some(message) => message,
+                None => return,
+            },
+            _ = pings.tick() => {
+                let sent = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                Message::Ping(sent.to_le_bytes().to_vec().into())
+            },
+        };
+        if !matches!(timeout(WRITE_TIMEOUT, sink.send(message)).await, Ok(Ok(()))) {
+            return;
+        }
+    }
+}
+
+/// When a pong's ping was sent, as written by `write_link`.
+fn ping_time(payload: &[u8]) -> Option<Duration> {
+    Some(Duration::from_nanos(u64::from_le_bytes(payload.try_into().ok()?)))
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {

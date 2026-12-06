@@ -22,14 +22,14 @@ pub struct Meter {
     pub players: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FactionScore {
     pub score: u32,
     pub players: u32,
     pub humans: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FactionScores {
     pub gopherz: FactionScore,
     pub crustaceanz: FactionScore,
@@ -95,7 +95,7 @@ pub enum LinkMessage {
 
 /// The shared arena for `GET /stats`. The other faction's meter and the RTT are left out while the
 /// link is down.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
     pub link_up: bool,
@@ -105,7 +105,7 @@ pub struct Stats {
     pub meters: Meters,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Meters {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gopherz: Option<Meter>,
