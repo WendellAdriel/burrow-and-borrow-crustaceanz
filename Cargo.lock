@@ -131,8 +131,6 @@ dependencies = [
  "futures-util",
  "laravel-rust",
  "mimalloc",
- "serde",
- "serde_json",
  "subtle",
  "tokio",
  "tokio-tungstenite",
