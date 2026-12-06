@@ -684,3 +684,28 @@ fn bots_even_out_the_sides_across_the_link() {
         "three a side to match three Gopher humans"
     );
 }
+
+#[test]
+fn a_message_budget_allows_a_burst_then_refills_at_sixty_a_second() {
+    use std::time::{Duration, Instant};
+
+    use super::game::Budget;
+
+    fn spend_all(budget: &mut Budget, now: Instant) -> usize {
+        std::iter::from_fn(|| budget.spend(now).then_some(())).count()
+    }
+
+    let start = Instant::now();
+    let mut budget = Budget::full(start);
+    assert_eq!(spend_all(&mut budget, start), 200, "a full budget at once");
+    assert_eq!(
+        spend_all(&mut budget, start + Duration::from_secs(1)),
+        60,
+        "a second's refill"
+    );
+    assert_eq!(
+        spend_all(&mut budget, start + Duration::from_secs(3600)),
+        200,
+        "an hour idle"
+    );
+}

@@ -266,12 +266,12 @@ impl Game {
         meter.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         meter.reset();
         let mut was_alive = true;
-        let mut budget = Budget::full();
+        let mut budget = Budget::full(Instant::now());
 
         loop {
             tokio::select! {
                 message = socket.recv() => {
-                    if matches!(message, Some(Ok(Message::Binary(_) | Message::Text(_)))) && !budget.spend() {
+                    if matches!(message, Some(Ok(Message::Binary(_) | Message::Text(_)))) && !budget.spend(Instant::now()) {
                         return close(socket, close_code::POLICY, "slow down").await;
                     }
                     match message {
@@ -605,22 +605,22 @@ fn ping_time(payload: &[u8]) -> Option<Duration> {
 }
 
 /// A player socket's message budget, as `MESSAGE_BURST` describes.
-struct Budget {
+pub(super) struct Budget {
     left: f64,
     filled: Instant,
 }
 
 impl Budget {
-    fn full() -> Self {
+    pub(super) fn full(now: Instant) -> Self {
         Self {
             left: MESSAGE_BURST,
-            filled: Instant::now(),
+            filled: now,
         }
     }
 
-    /// Spends one message, refilling first for the time since the last one. False when the budget is empty.
-    fn spend(&mut self) -> bool {
-        let now = Instant::now();
+    /// Spends one message at `now`, refilling first for the time since the last one. False, spending
+    /// nothing, when the budget is empty.
+    pub(super) fn spend(&mut self, now: Instant) -> bool {
         self.left = (self.left + (now - self.filled).as_secs_f64() * MESSAGES_PER_SECOND).min(MESSAGE_BURST);
         self.filled = now;
         if self.left < 1.0 {

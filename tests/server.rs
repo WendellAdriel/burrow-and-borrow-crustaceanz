@@ -109,7 +109,7 @@ async fn a_socket_that_catches_up_after_a_stall_stays_open(app: Application) {
     for _ in 0..200 {
         socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
     }
-    let next = tokio::time::timeout(std::time::Duration::from_millis(1100), socket.next()).await;
+    let next = tokio::time::timeout(std::time::Duration::from_millis(1500), socket.next()).await;
     assert!(next.is_err(), "a 200 message burst ended the socket with {next:?}");
 
     for _ in 0..60 {
