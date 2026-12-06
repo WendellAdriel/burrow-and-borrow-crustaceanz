@@ -54,16 +54,17 @@ pub enum DecodeError {
     UnknownEvent(u8),
 }
 
-/// The player record shared by client frames and the link tick.
+/// The player record shared by client frames and the link tick. The engine encodes frames with
+/// borrowed names (`Player<&str>`), so building one per client copies no strings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Player {
+pub struct Player<N = String> {
     pub id: u32,
     pub x: f64,
     pub y: f64,
     pub angle: f64,
     pub hp: u8,
     pub flags: u8,
-    pub name: String,
+    pub name: N,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,19 +86,19 @@ pub struct PowerUp {
 /// What one player sees in one tick. `players[0]` is always the receiving player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Frame {
+pub struct Frame<N = String> {
     pub tick: u32,
     pub flags: u8,
     pub special: u8,
     pub respawn: u8,
     pub score: u32,
-    pub players: Vec<Player>,
+    pub players: Vec<Player<N>>,
     pub bullets: Vec<Bullet>,
     pub power_ups: Vec<PowerUp>,
 }
 
 /// A player's controls, sent by the client whenever they change.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     pub fire: bool,
@@ -108,7 +109,7 @@ pub struct Input {
 }
 
 /// Appends `frame` to `buf`, dropping players, bullets, and power-ups over the caps.
-pub fn encode_frame(buf: &mut Vec<u8>, frame: &Frame) {
+pub fn encode_frame<N: AsRef<str>>(buf: &mut Vec<u8>, frame: &Frame<N>) {
     let players = &frame.players[..frame.players.len().min(MAX_FRAME_PLAYERS)];
     let bullets = &frame.bullets[..frame.bullets.len().min(MAX_FRAME_BULLETS)];
     let power_ups = &frame.power_ups[..frame.power_ups.len().min(MAX_FRAME_POWER_UPS)];
@@ -162,7 +163,7 @@ pub fn decode_input(data: &[u8]) -> Result<Input, DecodeError> {
     })
 }
 
-pub(super) fn put_player(buf: &mut Vec<u8>, player: &Player) {
+pub(super) fn put_player<N: AsRef<str>>(buf: &mut Vec<u8>, player: &Player<N>) {
     buf.extend_from_slice(&player.id.to_le_bytes());
     put_position(buf, player.x);
     put_position(buf, player.y);
@@ -172,7 +173,7 @@ pub(super) fn put_player(buf: &mut Vec<u8>, player: &Player) {
         return;
     }
 
-    let name = cut_name(&player.name);
+    let name = cut_name(player.name.as_ref());
     buf.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
     buf.extend_from_slice(name.as_bytes());
 }

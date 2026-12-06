@@ -68,7 +68,7 @@ fn hex(bytes: &[u8]) -> String {
 fn frames_encode_to_the_golden_bytes() {
     for case in load::<Vectors<Frame>>("frame.json").cases {
         let mut buf = Vec::new();
-        encode_frame(&mut buf, &value_of(case.value));
+        encode_frame(&mut buf, &value_of::<Frame>(case.value));
 
         assert_eq!(hex(&buf), case.hex, "{}", case.name);
     }
