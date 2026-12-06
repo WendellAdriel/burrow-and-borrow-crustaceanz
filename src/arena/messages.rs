@@ -92,3 +92,23 @@ pub enum LinkMessage {
     Scores { players: Vec<LinkScore> },
     Meter { meter: Meter },
 }
+
+/// The shared arena for `GET /stats`. The other faction's meter and the RTT are left out while the
+/// link is down.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub link_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_rtt_millis: Option<f64>,
+    pub factions: FactionScores,
+    pub meters: Meters,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Meters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gopherz: Option<Meter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crustaceanz: Option<Meter>,
+}

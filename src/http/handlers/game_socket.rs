@@ -1,4 +1,4 @@
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade, close_code};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::sync::Arc;
@@ -41,19 +41,6 @@ pub async fn show(ws: WebSocketUpgrade, arena: Section<Arena>, game: Inject<Game
         })
 }
 
-/// Serves the link until Phase 4 replaces it.
-pub(crate) async fn echo(mut socket: WebSocket) {
-    while let Some(Ok(message)) = socket.recv().await {
-        // Axum queues the Close reply; keep receiving so it is flushed before the stream ends...
-        if matches!(message, Message::Close(_)) {
-            continue;
-        }
-        if socket.send(message).await.is_err() {
-            return;
-        }
-    }
-}
-
 /// Browsers on the client's site or this server's own host may connect; other sites may not.
 fn is_allowed_origin(client_url: &str, request: &Request) -> bool {
     let Some(origin) = request.header("origin") else {
@@ -63,7 +50,7 @@ fn is_allowed_origin(client_url: &str, request: &Request) -> bool {
     origin == origin_of(client_url) || request.header("host").is_some_and(|host| host_of(origin) == host)
 }
 
-fn origin_of(url: &str) -> &str {
+pub(crate) fn origin_of(url: &str) -> &str {
     let host_start = url.find("://").map_or(0, |index| index + 3);
     url[host_start..].find('/').map_or(url, |end| &url[..host_start + end])
 }

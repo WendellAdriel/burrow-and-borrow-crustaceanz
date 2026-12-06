@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use app::arena::Game;
+use app::arena::{FLAG_HUMAN, Game, LinkTick, Player, decode_link_tick, encode_link_tick};
 use app::testing::{CLIENT_URL, LINK_SECRET};
 use futures_util::{SinkExt, StreamExt};
 use laravel::testing::prelude::*;
@@ -118,15 +118,104 @@ async fn the_link_refuses_a_wrong_secret(app: Application) {
 }
 
 #[laravel::test]
-async fn the_link_accepts_the_shared_secret(app: Application) {
+async fn the_link_greets_the_peer_and_refuses_another_faction(app: Application) {
     let address = serve(app).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/link", None, Some(LINK_SECRET)))
         .await
         .unwrap();
 
-    socket.send(Message::text("ping")).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"type":"hello","protocol":1,"faction":"crustaceanz"}"#)
+    );
+    socket
+        .send(Message::text(
+            r#"{"type":"hello","protocol":1,"faction":"crustaceanz"}"#,
+        ))
+        .await
+        .unwrap();
 
-    assert_eq!(socket.next().await.unwrap().unwrap(), Message::text("ping"));
+    assert!(matches!(socket.next().await, Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1008));
+}
+
+#[laravel::test]
+async fn the_link_carries_ticks_both_ways(app: Application) {
+    let game = Arc::<Game>::from(app.resolve::<Game>().await);
+    let address = serve(app).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/link", None, Some(LINK_SECRET)))
+        .await
+        .unwrap();
+    socket.next().await.unwrap().unwrap();
+    socket
+        .send(Message::text(r#"{"type":"hello","protocol":1,"faction":"gopherz"}"#))
+        .await
+        .unwrap();
+    let gopher = Player {
+        id: 7,
+        x: 100.0,
+        y: 100.0,
+        angle: 0.0,
+        hp: 100,
+        flags: FLAG_HUMAN,
+        name: "Ada".to_owned(),
+    };
+    let mut buf = Vec::new();
+    encode_link_tick(
+        &mut buf,
+        &LinkTick {
+            tick: 1,
+            players: vec![gopher],
+            events: Vec::new(),
+        },
+    );
+    socket.send(Message::binary(buf)).await.unwrap();
+
+    let tick = loop {
+        game.step();
+        if let Some(Ok(Message::Binary(data))) = socket.next().await {
+            break decode_link_tick(&data).unwrap();
+        }
+    };
+    game.measure().unwrap();
+
+    assert!(!tick.players.is_empty() && tick.players.iter().all(|player| player.id & 0x8000_0000 != 0));
+    assert!(game.stats().link_up);
+}
+
+#[laravel::test]
+async fn the_link_probe_echoes_with_the_shared_secret(app: Application) {
+    let address = serve(app).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/link/probe", None, Some(LINK_SECRET)))
+        .await
+        .unwrap();
+
+    socket.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+
+    assert_eq!(socket.next().await.unwrap().unwrap(), Message::binary(vec![1, 2, 3]));
+}
+
+#[laravel::test]
+async fn the_link_probe_refuses_a_wrong_secret(app: Application) {
+    let address = serve(app).await;
+
+    let error = tokio_tungstenite::connect_async(request(address, "/link/probe", None, Some("wrong")))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Http(response) if response.status() == 401));
+}
+
+#[laravel::test]
+async fn stats_let_the_client_read_both_factions(app: Application) {
+    let response = app.get("/stats").await;
+
+    response
+        .assert_ok()
+        .assert_header("access-control-allow-origin", CLIENT_URL);
+    let stats: Value = response.json();
+    assert_eq!(stats["linkUp"], json!(false));
+    assert_eq!(stats["factions"]["gopherz"]["score"], json!(0));
+    assert!(stats.get("linkRttMillis").is_none());
 }
 
 async fn serve(app: Application) -> SocketAddr {

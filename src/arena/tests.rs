@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use super::engine::{BULLET_DAMAGE, MAX_HP, SHIELD_TIME, SPAWN_PROTECTION, TICK_RATE, World};
 use super::fighter::{Fighter, bot_name, clean_name};
-use super::{FLAG_PROTECTED, FLAG_SHIELD, Input, Map};
+use super::{CRUSTACEAN_BIT, Event, FLAG_HUMAN, FLAG_PROTECTED, FLAG_SHIELD, Input, Map, PowerUpKind};
 
 const ENEMY: u32 = 7;
 
@@ -402,4 +402,280 @@ fn shooters_earn_a_point_per_hit_and_ten_per_kill() {
         fighter(&world, ENEMY).hp
     );
     assert_eq!(fighter(&world, shooter).score, 5 + 10);
+}
+
+// Link tests stand in for the Gopherz server: they open a session by hand, feed the world link
+// ticks, and read the events it queues for the peer.
+
+fn gopher(id: u32, x: f64, y: f64, flags: u8) -> super::Player {
+    super::Player {
+        id,
+        x,
+        y,
+        angle: 0.0,
+        hp: MAX_HP,
+        flags,
+        name: "Ada".to_owned(),
+    }
+}
+
+fn tick(players: Vec<super::Player>, events: Vec<Event>) -> super::LinkTick {
+    super::LinkTick {
+        tick: 1,
+        players,
+        events,
+    }
+}
+
+fn sent(world: &World, wire: fn(&Event) -> bool) -> Vec<Event> {
+    world.peer.outbox.iter().filter(|event| wire(event)).cloned().collect()
+}
+
+fn frame_ids(world: &World, id: u32) -> Vec<u32> {
+    let mut ids: Vec<u32> = world.view(id).unwrap().players.iter().map(|player| player.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn mirrors_follow_the_peers_ticks_and_leave_with_the_link() {
+    let mut world = world(0);
+    let me = join(&mut world, 1500.0, 1600.0);
+    world.open(1);
+
+    let posing = gopher(CRUSTACEAN_BIT | 99, 0.0, 0.0, 0);
+    world.receive(tick(
+        vec![gopher(1, 100.0, 100.0, 0), gopher(2, 200.0, 200.0, 0), posing],
+        vec![],
+    ));
+    assert_eq!(
+        frame_ids(&world, me),
+        [1, 2, me],
+        "both Gophers and no Crustacean posing as one"
+    );
+
+    world.receive(tick(vec![gopher(2, 200.0, 200.0, 0)], vec![]));
+    assert_eq!(frame_ids(&world, me), [2, me], "the missing Gopher left");
+
+    world.close_link(1);
+    assert_eq!(frame_ids(&world, me), [me], "mirrors left with the link");
+}
+
+#[test]
+fn peer_bullets_hurt_crustaceanz_and_report_hits_and_kills() {
+    let mut world = world(0);
+    let me = join(&mut world, 1500.0, 1600.0);
+    run(&mut world, SPAWN_PROTECTION);
+    world.open(1);
+    let (x, y) = (fighter(&world, me).x, fighter(&world, me).y);
+
+    for bullet_id in 10..15 {
+        let bullet = Event::Bullet {
+            bullet_id,
+            shooter_id: 3,
+            x: x + 100.0,
+            y,
+            angle: PI,
+        };
+        world.receive(tick(vec![], vec![bullet]));
+        run(&mut world, 0.15);
+    }
+
+    let hits = sent(&world, |event| matches!(event, Event::Hit { .. }));
+    assert_eq!(hits.len(), 5);
+    assert_eq!(
+        hits[0],
+        Event::Hit {
+            bullet_id: 10,
+            shooter_id: 3,
+            victim_id: me
+        }
+    );
+    assert_eq!(
+        sent(&world, |event| matches!(event, Event::Kill { .. })),
+        [Event::Kill {
+            shooter_id: 3,
+            victim_id: me
+        }]
+    );
+    assert!(!fighter(&world, me).alive);
+    assert_eq!(fighter(&world, me).killer_faction, super::Faction::Gopherz);
+}
+
+#[test]
+fn crustacean_bullets_pass_through_mirrors_and_go_to_the_peer() {
+    let mut world = world(0);
+    let shooter = join(&mut world, 1500.0, 1600.0);
+    world.open(1);
+    world.receive(tick(vec![gopher(1, 1650.0, 1600.0, 0)], vec![]));
+
+    steer(&world, shooter, fire());
+    run(&mut world, 0.3);
+
+    let bullets = sent(&world, |event| matches!(event, Event::Bullet { .. }));
+    assert!(
+        matches!(bullets.first(), Some(Event::Bullet { bullet_id, shooter_id, .. })
+            if *shooter_id == shooter && bullet_id & CRUSTACEAN_BIT != 0),
+        "bullet events {bullets:?}, want the Crustacean's shots with Crustacean IDs"
+    );
+    assert!(sent(&world, |event| matches!(event, Event::Hit { .. })).is_empty());
+    assert_eq!(
+        fighter(&world, shooter).score,
+        0,
+        "the peer decides hits on its own players"
+    );
+}
+
+#[test]
+fn hits_and_kills_from_the_peer_score_for_the_crustacean() {
+    let mut world = world(0);
+    let shooter = join(&mut world, 1500.0, 1600.0);
+    world.open(1);
+    let bullet_id = world.bullets.spawn(shooter, 0.0, 0.0, 0.0);
+
+    world.receive(tick(
+        vec![],
+        vec![
+            Event::Hit {
+                bullet_id,
+                shooter_id: shooter,
+                victim_id: 1,
+            },
+            Event::Kill {
+                shooter_id: shooter,
+                victim_id: 1,
+            },
+        ],
+    ));
+
+    assert_eq!(fighter(&world, shooter).score, 1 + 10);
+    assert!(world.bullets.list.is_empty(), "the bullet that hit is gone");
+}
+
+#[test]
+fn the_first_claim_on_a_crustacean_power_up_wins() {
+    let mut world = world(0);
+    world.open(1);
+    let power_up_id = world.power_ups[0].id;
+
+    world.receive(tick(
+        vec![],
+        vec![
+            Event::Claim {
+                power_up_id,
+                player_id: 1,
+            },
+            Event::Claim {
+                power_up_id,
+                player_id: 2,
+            },
+        ],
+    ));
+
+    assert_eq!(
+        sent(&world, |event| matches!(event, Event::Pickup { .. })),
+        [Event::Pickup {
+            power_up_id,
+            player_id: 1
+        }]
+    );
+    assert!(!world.power_ups[0].waiting);
+}
+
+#[test]
+fn claiming_a_gopher_power_up_waits_for_its_owner() {
+    let mut world = world(0);
+    let (power_up_id, kind, x, y) = {
+        let spot = &world.peer.power_ups[0];
+        (spot.id, spot.kind, spot.x, spot.y)
+    };
+    let me = join(&mut world, x, y);
+    world.open(1);
+    let claims = |world: &World| sent(world, |event| matches!(event, Event::Claim { .. })).len();
+
+    run(&mut world, 0.5);
+    assert_eq!(claims(&world), 0, "claimed before the owner spawned it");
+
+    world.receive(tick(vec![], vec![Event::Spawn { power_up_id }]));
+    run(&mut world, 0.5);
+    assert_eq!(
+        sent(&world, |event| matches!(event, Event::Claim { .. })),
+        [Event::Claim {
+            power_up_id,
+            player_id: me
+        }]
+    );
+    run(&mut world, 1.0);
+    assert_eq!(claims(&world), 2, "no second claim once the first went unanswered");
+
+    world.receive(tick(
+        vec![],
+        vec![Event::Pickup {
+            power_up_id,
+            player_id: me,
+        }],
+    ));
+    let until = match kind {
+        PowerUpKind::Speed => fighter(&world, me).speed_until,
+        PowerUpKind::Rapid => fighter(&world, me).rapid_until,
+    };
+    assert!(world.now < until, "the granted power-up had no effect");
+    assert!(
+        !world.peer.power_ups[0].waiting,
+        "the power-up still shows after the owner handed it out"
+    );
+}
+
+#[test]
+fn opening_the_link_announces_waiting_power_ups() {
+    let mut world = world(0);
+    world.power_ups[0].waiting = false;
+    let taken = world.power_ups[0].id;
+
+    world.open(1);
+
+    let spawns = sent(&world, |event| matches!(event, Event::Spawn { .. }));
+    assert_eq!(spawns.len(), world.power_ups.len() - 1);
+    assert!(
+        spawns.iter().all(
+            |event| matches!(event, Event::Spawn { power_up_id } if power_up_id % 2 == 1 && *power_up_id != taken)
+        )
+    );
+}
+
+#[test]
+fn a_new_session_replaces_the_old_one() {
+    let mut world = world(0);
+    world.open(1);
+    world.receive(tick(vec![gopher(1, 100.0, 100.0, 0)], vec![]));
+
+    world.open(2);
+    world.close_link(1);
+
+    assert!(world.linked(), "closing the replaced session dropped the new one");
+    assert!(world.peer.players.is_empty(), "the new session kept the old mirrors");
+}
+
+#[test]
+fn bots_even_out_the_sides_across_the_link() {
+    let mut world = world(2);
+    join(&mut world, 1500.0, 1600.0);
+    world.open(1);
+    world.receive(tick(
+        vec![
+            gopher(1, 0.0, 0.0, FLAG_HUMAN),
+            gopher(2, 0.0, 0.0, FLAG_HUMAN),
+            gopher(3, 0.0, 0.0, FLAG_HUMAN),
+            gopher(4, 0.0, 0.0, 0),
+        ],
+        vec![],
+    ));
+
+    world.advance(0.05);
+
+    assert_eq!(
+        (world.count(true), world.count(false)),
+        (2, 1),
+        "three a side to match three Gopher humans"
+    );
 }

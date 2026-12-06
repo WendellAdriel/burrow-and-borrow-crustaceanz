@@ -7,9 +7,11 @@ use std::time::Instant;
 
 use super::fighter::{Fighter, bot_name, clean_name};
 use super::geometry::segment_circle;
+use super::messages::{Meters, Stats};
+use super::peer::Peer;
 use super::{
-    Bullet, CRUSTACEAN_BIT, Faction, FactionScore, FactionScores, Frame, Leader, Map, Meter, PowerUp, PowerUpKind,
-    ServerMessage,
+    Bullet, CRUSTACEAN_BIT, Event, FLAG_HUMAN, FRAME_LINK_UP, Faction, FactionScore, FactionScores, Frame, Leader, Map,
+    Meter, Player, PowerUp, PowerUpKind, ServerMessage,
 };
 
 // Game rules for v1, shared with the Gopherz server.
@@ -27,15 +29,15 @@ pub(super) const BULLET_DAMAGE: u8 = 20;
 const FIRE_INTERVAL: f64 = 0.25;
 const RAPID_INTERVAL: f64 = 0.125;
 
-const HIT_POINTS: u32 = 1;
-const KILL_POINTS: u32 = 10;
+pub(super) const HIT_POINTS: u32 = 1;
+pub(super) const KILL_POINTS: u32 = 10;
 
 const SPECIAL_COOLDOWN: f64 = 15.0;
 pub(super) const SHIELD_TIME: f64 = 2.0;
 
-const POWER_UP_RADIUS: f64 = 15.0;
+pub(super) const POWER_UP_RADIUS: f64 = 15.0;
 const POWER_UP_EFFECT: f64 = 8.0;
-const POWER_UP_RESPAWN: f64 = 20.0;
+pub(super) const POWER_UP_RESPAWN: f64 = 20.0;
 const SPEED_BOOST: f64 = 1.4;
 
 const TOP_SCORES: usize = 10;
@@ -52,12 +54,14 @@ pub(super) fn active(now: f64, until: f64) -> bool {
     now < until - TIME_SLACK
 }
 
-fn reached(now: f64, deadline: f64) -> bool {
+pub(super) fn reached(now: f64, deadline: f64) -> bool {
     now >= deadline - TIME_SLACK
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct Shot {
+    /// Unique per server; a Crustacean's bullet carries the Crustacean bit, like its shooter.
+    pub(super) id: u32,
     pub(super) shooter: u32,
     pub(super) faction: u8,
     pub(super) x: f64,
@@ -73,10 +77,12 @@ pub(super) struct Bullets {
 }
 
 impl Bullets {
-    /// Adds a bullet. Its faction comes from the shooter's ID.
-    pub(super) fn spawn(&mut self, shooter: u32, x: f64, y: f64, angle: f64) {
-        self.next_id += 1;
+    /// Adds a bullet and returns its ID. Its faction comes from the shooter's ID.
+    pub(super) fn spawn(&mut self, shooter: u32, x: f64, y: f64, angle: f64) -> u32 {
+        self.next_id = self.next_id.wrapping_add(1) & !CRUSTACEAN_BIT;
+        let id = self.next_id | shooter & CRUSTACEAN_BIT;
         self.list.push(Shot {
+            id,
             shooter,
             faction: faction_of(shooter),
             x,
@@ -84,10 +90,12 @@ impl Bullets {
             angle,
             traveled: 0.0,
         });
+
+        id
     }
 }
 
-/// A power-up spot this server owns: Crustaceanz owns the odd IDs.
+/// A power-up spot. Crustaceanz owns the odd IDs and Gopherz the even ones.
 #[derive(Debug, Clone)]
 pub(super) struct Spot {
     pub(super) id: u8,
@@ -109,24 +117,24 @@ pub(super) struct World {
     pub(super) players: HashMap<u32, Fighter>,
     pub(super) bullets: Bullets,
     pub(super) power_ups: Vec<Spot>,
+    pub(super) peer: Peer,
     next_id: u32,
 }
 
 impl World {
     pub(super) fn new(map: Map, bots_per_side: usize) -> Self {
-        let power_ups = map
+        let (power_ups, peer_power_ups) = map
             .power_ups
             .iter()
-            .filter(|spot| spot.id % 2 == 1)
             .map(|spot| Spot {
                 id: spot.id,
                 kind: spot.kind,
                 x: spot.x,
                 y: spot.y,
-                waiting: true,
+                waiting: spot.id % 2 == 1,
                 respawn_at: 0.0,
             })
-            .collect();
+            .partition(|spot| spot.id % 2 == 1);
 
         Self {
             map,
@@ -137,6 +145,7 @@ impl World {
             players: HashMap::new(),
             bullets: Bullets::default(),
             power_ups,
+            peer: Peer::new(peer_power_ups),
             next_id: 0,
         }
     }
@@ -157,6 +166,7 @@ impl World {
         self.now += dt;
         let spawned = self.populate();
 
+        let mut events = Vec::new();
         let Self {
             map,
             now,
@@ -166,14 +176,23 @@ impl World {
             ..
         } = self;
         for fighter in players.values_mut() {
-            update(fighter, map, *now, dt, bullets, power_ups);
+            update(fighter, map, *now, dt, bullets, power_ups, &mut events);
         }
+        for event in events {
+            self.emit(event);
+        }
+        self.claim_peer_power_ups();
         self.move_bullets(dt);
 
+        let mut spawned_power_ups = Vec::new();
         for spot in &mut self.power_ups {
             if !spot.waiting && reached(self.now, spot.respawn_at) {
                 spot.waiting = true;
+                spawned_power_ups.push(spot.id);
             }
+        }
+        for power_up_id in spawned_power_ups {
+            self.emit(Event::Spawn { power_up_id });
         }
 
         spawned
@@ -196,6 +215,21 @@ impl World {
                 .filter(|other| other.id != id && other.alive)
                 .map(|other| other.record(self.now)),
         );
+        players.extend(
+            self.peer
+                .players
+                .values()
+                .filter(|mirror| mirror.hp > 0)
+                .map(|mirror| Player {
+                    id: mirror.id,
+                    x: mirror.x,
+                    y: mirror.y,
+                    angle: mirror.angle,
+                    hp: mirror.hp,
+                    flags: mirror.flags,
+                    name: mirror.name.as_str(),
+                }),
+        );
         players[1..].sort_by(|a, b| distance(a.x, a.y).total_cmp(&distance(b.x, b.y)));
 
         let mut bullets: Vec<Bullet> = self
@@ -214,6 +248,7 @@ impl World {
         let power_ups = self
             .power_ups
             .iter()
+            .chain(&self.peer.power_ups)
             .filter(|spot| spot.waiting)
             .map(|spot| PowerUp {
                 id: spot.id,
@@ -225,7 +260,7 @@ impl World {
 
         Some(Frame {
             tick: self.tick,
-            flags: 0,
+            flags: if self.linked() { FRAME_LINK_UP } else { 0 },
             special: Fighter::tenths(self.now, me.special_ready_at),
             respawn: if me.alive {
                 0
@@ -239,49 +274,78 @@ impl World {
         })
     }
 
-    /// Counts Crustaceanz and ranks the top scorers, filling in the meter's headcount.
-    pub(super) fn scores(&self, meter: &mut Meter) -> ServerMessage {
-        let mut side = FactionScore {
+    /// Counts both factions and ranks the top scorers across the arena, filling in the meter's
+    /// headcount. Returns the scores for players and the stats for `GET /stats`.
+    pub(super) fn scores(&self, meter: &mut Meter) -> (ServerMessage, Stats) {
+        let mut ours = FactionScore {
             score: 0,
             players: 0,
             humans: 0,
         };
+        let mut top = Vec::with_capacity(self.players.len() + self.peer.scores.len());
         for fighter in self.players.values() {
-            side.score += fighter.score;
-            side.players += 1;
-            side.humans += u32::from(!fighter.bot);
-        }
-        meter.players = side.players;
-
-        let mut ranked: Vec<&Fighter> = self.players.values().collect();
-        ranked.sort_by_key(|fighter| (Reverse(fighter.score), fighter.id));
-        let top = ranked
-            .into_iter()
-            .take(TOP_SCORES)
-            .map(|fighter| Leader {
-                name: self.name_of(fighter.id),
-                faction: Faction::Crustaceanz,
-                score: fighter.score,
-                bot: fighter.bot,
-            })
-            .collect();
-
-        ServerMessage::Scores {
-            factions: FactionScores {
-                gopherz: FactionScore {
-                    score: 0,
-                    players: 0,
-                    humans: 0,
+            ours.score += fighter.score;
+            ours.players += 1;
+            ours.humans += u32::from(!fighter.bot);
+            top.push((
+                fighter.id,
+                Leader {
+                    name: self.name_of(fighter.id),
+                    faction: Faction::Crustaceanz,
+                    score: fighter.score,
+                    bot: fighter.bot,
                 },
-                crustaceanz: side,
-            },
-            top,
+            ));
         }
+        meter.players = ours.players;
+
+        let mut theirs = FactionScore {
+            score: 0,
+            players: 0,
+            humans: 0,
+        };
+        for player in &self.peer.scores {
+            theirs.score += player.score;
+            theirs.players += 1;
+            theirs.humans += u32::from(!player.bot);
+            top.push((
+                player.id,
+                Leader {
+                    name: player.name.clone(),
+                    faction: Faction::Gopherz,
+                    score: player.score,
+                    bot: player.bot,
+                },
+            ));
+        }
+
+        top.sort_by_key(|(id, leader)| (Reverse(leader.score), *id));
+        let factions = FactionScores {
+            gopherz: theirs,
+            crustaceanz: ours,
+        };
+        let stats = Stats {
+            link_up: self.linked(),
+            link_rtt_millis: self.peer.rtt_millis.filter(|_| self.linked()),
+            factions: factions.clone(),
+            meters: Meters {
+                gopherz: self.peer.meter.clone(),
+                crustaceanz: Some(meter.clone()),
+            },
+        };
+        let scores = ServerMessage::Scores {
+            factions,
+            top: top.into_iter().take(TOP_SCORES).map(|(_, leader)| leader).collect(),
+        };
+
+        (scores, stats)
     }
 
-    /// Keeps Crustaceanz at `bots_per_side`: bots join while humans are few and leave as humans arrive.
+    /// Keeps Crustaceanz at `max(bots_per_side, humans on either side)`: bots join while humans are
+    /// few, leave as humans arrive, and match a crowded other side.
     fn populate(&mut self) -> Vec<u32> {
-        let want = self.bots_per_side.saturating_sub(self.count(false));
+        let humans = self.count(false);
+        let want = self.bots_per_side.max(humans).max(self.remote_humans()) - humans;
         let bots = self.count(true);
 
         if bots > want {
@@ -353,6 +417,8 @@ impl World {
         victim
     }
 
+    /// Damages one of our Crustaceanz and tells the shooter's server, which awards the points. A
+    /// shooter on this server, only possible in tests, scores here.
     fn hit(&mut self, shot: &Shot, victim: u32) {
         let killer = self.name_of(shot.shooter);
         let now = self.now;
@@ -368,22 +434,41 @@ impl World {
             fighter.killer_faction = faction_name(shot.faction);
         }
 
-        if let Some(shooter) = self.players.get_mut(&shot.shooter) {
-            shooter.score += if killed { HIT_POINTS + KILL_POINTS } else { HIT_POINTS };
+        self.award(shot.shooter, HIT_POINTS);
+        self.emit(Event::Hit {
+            bullet_id: shot.id,
+            shooter_id: shot.shooter,
+            victim_id: victim,
+        });
+        if killed {
+            self.award(shot.shooter, KILL_POINTS);
+            self.emit(Event::Kill {
+                shooter_id: shot.shooter,
+                victim_id: victim,
+            });
         }
     }
 
     /// Names a fighter for death notices and scores.
-    fn name_of(&self, id: u32) -> String {
-        match self.players.get(&id) {
-            Some(fighter) if !fighter.bot => fighter.name.clone(),
+    pub(super) fn name_of(&self, id: u32) -> String {
+        match (self.players.get(&id), self.peer.players.get(&id)) {
+            (Some(fighter), _) if !fighter.bot => fighter.name.clone(),
+            (_, Some(mirror)) if mirror.flags & FLAG_HUMAN != 0 => mirror.name.clone(),
             _ => bot_name(id),
         }
     }
 }
 
-/// Respawns, moves, and arms one Crustacean.
-fn update(fighter: &mut Fighter, map: &Map, now: f64, dt: f64, bullets: &mut Bullets, power_ups: &mut [Spot]) {
+/// Respawns, moves, and arms one Crustacean, collecting the events the peer needs.
+fn update(
+    fighter: &mut Fighter,
+    map: &Map,
+    now: f64,
+    dt: f64,
+    bullets: &mut Bullets,
+    power_ups: &mut [Spot],
+    events: &mut Vec<Event>,
+) {
     if !fighter.alive {
         if reached(now, fighter.respawn_at) {
             respawn(fighter, map, now);
@@ -403,18 +488,19 @@ fn update(fighter: &mut Fighter, map: &Map, now: f64, dt: f64, bullets: &mut Bul
     fighter.angle = input.aim_angle;
 
     if !fighter.bot {
-        pick_up(fighter, now, power_ups);
+        pick_up(fighter, now, power_ups, events);
     }
-    fire(fighter, now, input.fire, bullets);
+    fire(fighter, now, input.fire, bullets, events);
     if input.special && reached(now, fighter.special_ready_at) {
         fighter.special_ready_at = now + SPECIAL_COOLDOWN;
         fighter.shield_until = now + SHIELD_TIME;
+        events.push(Event::Special { player_id: fighter.id });
     }
 }
 
 /// Shoots while the trigger is held. Holding it keeps the schedule, so Rapid Fire averages one shot
 /// per 125 ms even though ticks come every 50 ms.
-fn fire(fighter: &mut Fighter, now: f64, held: bool, bullets: &mut Bullets) {
+fn fire(fighter: &mut Fighter, now: f64, held: bool, bullets: &mut Bullets, events: &mut Vec<Event>) {
     let was_firing = std::mem::replace(&mut fighter.was_firing, held);
     if !held || !reached(now, fighter.next_fire_at) {
         return;
@@ -431,20 +517,36 @@ fn fire(fighter: &mut Fighter, now: f64, held: bool, bullets: &mut Bullets) {
         fighter.x + fighter.angle.cos() * PLAYER_RADIUS,
         fighter.y + fighter.angle.sin() * PLAYER_RADIUS,
     );
-    bullets.spawn(fighter.id, x, y, fighter.angle);
+    let bullet_id = bullets.spawn(fighter.id, x, y, fighter.angle);
+    events.push(Event::Bullet {
+        bullet_id,
+        shooter_id: fighter.id,
+        x,
+        y,
+        angle: fighter.angle,
+    });
 }
 
-fn pick_up(fighter: &mut Fighter, now: f64, power_ups: &mut [Spot]) {
+fn pick_up(fighter: &mut Fighter, now: f64, power_ups: &mut [Spot], events: &mut Vec<Event>) {
     for spot in power_ups {
         if !spot.waiting || (fighter.x - spot.x).hypot(fighter.y - spot.y) > PLAYER_RADIUS + POWER_UP_RADIUS {
             continue;
         }
         spot.waiting = false;
         spot.respawn_at = now + POWER_UP_RESPAWN;
-        match spot.kind {
-            PowerUpKind::Speed => fighter.speed_until = now + POWER_UP_EFFECT,
-            PowerUpKind::Rapid => fighter.rapid_until = now + POWER_UP_EFFECT,
-        }
+        apply(fighter, spot.kind, now);
+        events.push(Event::Pickup {
+            power_up_id: spot.id,
+            player_id: fighter.id,
+        });
+    }
+}
+
+/// Starts a power-up's effect on `fighter`.
+pub(super) fn apply(fighter: &mut Fighter, kind: PowerUpKind, now: f64) {
+    match kind {
+        PowerUpKind::Speed => fighter.speed_until = now + POWER_UP_EFFECT,
+        PowerUpKind::Rapid => fighter.rapid_until = now + POWER_UP_EFFECT,
     }
 }
 

@@ -9,15 +9,22 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
-use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{MissedTickBehavior, timeout};
 
 use super::bots::BOT_WANDER_TIME;
 use super::engine::{TICK_RATE, World};
-use super::{ClientMessage, Faction, Map, Meter, PROTOCOL_VERSION, ServerMessage, decode_input, encode_frame};
+use super::{
+    ClientMessage, Faction, FactionScore, FactionScores, LinkMessage, Map, Meter, Meters, PROTOCOL_VERSION,
+    ServerMessage, Stats, decode_input, decode_link_tick, encode_frame,
+};
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const PING_INTERVAL: Duration = Duration::from_secs(1);
+/// A link peer this many messages behind loses the link, and the reconnect resynchronizes it.
+const LINK_BACKLOG: usize = 64;
 /// The shortest window a CPU reading covers. Over a few milliseconds, a burst of work elsewhere in
 /// the process reads as several CPUs' worth.
 const MIN_CPU_WINDOW: Duration = Duration::from_millis(100);
@@ -40,7 +47,15 @@ struct Readings {
     measured_at: Instant,
     cpu: Duration,
     latest: Option<Meter>,
+    stats: Option<Stats>,
     messages: Arc<[String]>,
+}
+
+/// The live link session's outbox. Dropping it ends the session.
+#[derive(Debug)]
+struct Link {
+    session: u64,
+    out: mpsc::Sender<Message>,
 }
 
 /// The Crustaceanz side of the shared arena, registered as a singleton.
@@ -55,6 +70,8 @@ pub struct Game {
     step_nanos: AtomicU64,
     bytes: AtomicU64,
     readings: Mutex<Readings>,
+    link: Mutex<Option<Link>>,
+    sessions: AtomicU64,
 }
 
 impl Game {
@@ -77,8 +94,11 @@ impl Game {
                 measured_at: Instant::now(),
                 cpu: process_cpu_time(),
                 latest: None,
+                stats: None,
                 messages: Arc::new([]),
             }),
+            link: Mutex::default(),
+            sessions: AtomicU64::new(0),
         })
     }
 
@@ -94,14 +114,19 @@ impl Game {
     /// bot, then wakes every player's and bot's task.
     pub fn step(self: &Arc<Self>) {
         let started = Instant::now();
-        let (spawned, tick) = {
+        let (spawned, tick, link_tick) = {
             let mut world = self.write();
             let dt = world.stepped_at.map_or(1.0 / f64::from(TICK_RATE), |at| {
                 started.duration_since(at).as_secs_f64()
             });
             world.stepped_at = Some(started);
-            (world.advance(dt), world.tick)
+            let spawned = world.advance(dt);
+            let link_tick = world.linked().then(|| world.tick_message());
+            (spawned, world.tick, link_tick)
         };
+        if let Some(data) = link_tick {
+            self.send_link(Message::binary(data));
+        }
         for id in spawned {
             laravel::task::spawn(Arc::clone(self).run_bot(id));
         }
@@ -141,17 +166,28 @@ impl Game {
         if steps > 0 {
             meter.step_micros = step_nanos as f64 / steps as f64 / 1000.0;
         }
-        let scores = self.read().scores(&mut meter);
+        let (scores, stats, link_scores) = {
+            let world = self.read();
+            let (scores, stats) = world.scores(&mut meter);
+            (scores, stats, world.linked().then(|| world.link_scores()))
+        };
+        if let Some(players) = link_scores {
+            let meter = LinkMessage::Meter { meter: meter.clone() };
+            for message in [LinkMessage::Scores { players }, meter] {
+                self.send_link(Message::text(serde_json::to_string(&message)?));
+            }
+        }
 
         let meter_message = ServerMessage::Meter {
-            gopherz: None,
+            gopherz: stats.meters.gopherz.clone(),
             crustaceanz: Some(meter.clone()),
-            link_rtt_millis: None,
+            link_rtt_millis: stats.link_rtt_millis,
         };
         readings.messages = Arc::new([serde_json::to_string(&meter_message)?, serde_json::to_string(&scores)?]);
         readings.measured_at = now;
         readings.cpu = cpu;
         readings.latest = Some(meter);
+        readings.stats = Some(stats);
 
         Ok(())
     }
@@ -163,6 +199,30 @@ impl Game {
             .unwrap_or_else(PoisonError::into_inner)
             .latest
             .clone()
+    }
+
+    /// The latest snapshot of the shared arena for `GET /stats`.
+    pub fn stats(&self) -> Stats {
+        let readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
+        readings.stats.clone().unwrap_or_else(|| {
+            let empty = || FactionScore {
+                score: 0,
+                players: 0,
+                humans: 0,
+            };
+            Stats {
+                link_up: false,
+                link_rtt_millis: None,
+                factions: FactionScores {
+                    gopherz: empty(),
+                    crustaceanz: empty(),
+                },
+                meters: Meters {
+                    gopherz: None,
+                    crustaceanz: None,
+                },
+            }
+        })
     }
 
     fn meter_messages(&self) -> Arc<[String]> {
@@ -260,6 +320,102 @@ impl Game {
                     }
                 },
             }
+        }
+    }
+
+    /// Runs a link session with the Gopherz server over `socket` until either side drops it. A new
+    /// session replaces the old one. This task is the socket's only reader and writer: it relays
+    /// what the step queues, pings once a second to time the link, and applies the peer's messages.
+    pub async fn attach(self: Arc<Self>, mut socket: WebSocket) {
+        let hello = LinkMessage::Hello {
+            protocol: PROTOCOL_VERSION,
+            faction: Faction::Crustaceanz,
+        };
+        let Ok(hello) = serde_json::to_string(&hello) else {
+            return;
+        };
+        if !send_within(&mut socket, Message::text(hello)).await || !read_hello(&mut socket).await {
+            return;
+        }
+
+        let session = self.sessions.fetch_add(1, Ordering::Relaxed);
+        let (out, mut queued) = mpsc::channel(LINK_BACKLOG);
+        self.write().open(session);
+        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = Some(Link { session, out });
+        tracing::info!(session, "arena link up");
+
+        let mut pings = tokio::time::interval(PING_INTERVAL);
+        pings.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut pinged_at = None;
+        loop {
+            tokio::select! {
+                message = queued.recv() => {
+                    // A newer session or falling behind dropped this session's outbox.
+                    let Some(message) = message else { break };
+                    if !send_within(&mut socket, message).await {
+                        break;
+                    }
+                },
+                _ = pings.tick() => {
+                    if !send_within(&mut socket, Message::Ping(Default::default())).await {
+                        break;
+                    }
+                    pinged_at = Some(Instant::now());
+                },
+                message = socket.recv() => match message {
+                    Some(Ok(Message::Binary(data))) => match decode_link_tick(&data) {
+                        Ok(tick) => self.write().receive(tick),
+                        Err(_) => {
+                            close_ref(&mut socket, close_code::UNSUPPORTED, "malformed tick").await;
+                            break;
+                        }
+                    },
+                    Some(Ok(Message::Text(text))) => self.receive_text(&text),
+                    Some(Ok(Message::Pong(_))) => {
+                        if let Some(at) = pinged_at.take() {
+                            self.write().peer.rtt_millis = Some(at.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    },
+                    Some(Ok(Message::Close(_))) => {
+                        let _ = socket.recv().await;
+                        break;
+                    },
+                    Some(Ok(_)) => {},
+                    _ => break,
+                },
+            }
+        }
+
+        {
+            let mut link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
+            if link.as_ref().is_some_and(|link| link.session == session) {
+                *link = None;
+            }
+        }
+        self.write().close_link(session);
+        tracing::info!(session, "arena link down");
+    }
+
+    /// Hands a message to the live link session without waiting. A peer too far behind loses the link.
+    fn send_link(&self, message: Message) {
+        let mut link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(current) = link.as_ref() else {
+            return;
+        };
+        if current.out.try_send(message).is_ok() {
+            return;
+        }
+        let session = current.session;
+        *link = None;
+        drop(link);
+        self.write().close_link(session);
+    }
+
+    fn receive_text(&self, text: &str) {
+        match serde_json::from_str::<LinkMessage>(text) {
+            Ok(LinkMessage::Scores { players }) => self.write().peer.scores = players,
+            Ok(LinkMessage::Meter { meter }) => self.write().peer.meter = Some(meter),
+            _ => {}
         }
     }
 
@@ -378,6 +534,33 @@ async fn read_join(socket: &mut WebSocket) -> Option<String> {
     };
 
     Some(name)
+}
+
+/// Reads the Gopherz server's `hello`, which must arrive first, closing the link when it doesn't.
+async fn read_hello(socket: &mut WebSocket) -> bool {
+    let hello = match timeout(HELLO_TIMEOUT, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<LinkMessage>(&text).ok(),
+        Ok(Some(Ok(_))) => None,
+        Ok(_) => return false,
+        Err(_) => {
+            close_ref(socket, close_code::POLICY, "send hello within 5 seconds").await;
+            return false;
+        }
+    };
+    let expected = LinkMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        faction: Faction::Gopherz,
+    };
+    if hello.as_ref() != Some(&expected) {
+        close_ref(socket, close_code::POLICY, "hello from Gopherz first").await;
+        return false;
+    }
+
+    true
+}
+
+async fn send_within(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(timeout(WRITE_TIMEOUT, socket.send(message)).await, Ok(Ok(())))
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {

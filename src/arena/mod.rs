@@ -9,6 +9,7 @@ mod geometry;
 mod link;
 mod map;
 mod messages;
+mod peer;
 #[cfg(test)]
 mod tests;
 
@@ -22,5 +23,6 @@ pub use game::{Game, Limits, Seat};
 pub use link::{Event, LinkTick, decode_link_tick, encode_link_tick};
 pub use map::{Map, Obstacle, PowerUpKind, PowerUpSpot, Rect, Spawns};
 pub use messages::{
-    ClientMessage, Faction, FactionScore, FactionScores, Leader, LinkMessage, LinkScore, Meter, ServerMessage,
+    ClientMessage, Faction, FactionScore, FactionScores, Leader, LinkMessage, LinkScore, Meter, Meters, ServerMessage,
+    Stats,
 };

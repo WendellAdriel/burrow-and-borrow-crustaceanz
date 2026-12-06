@@ -1,7 +1,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::Input;
-use super::engine::{PLAYER_RADIUS, World, faction_of};
+use super::engine::{PLAYER_RADIUS, World};
 use super::fighter::Fighter;
 
 const BOT_SIGHT: f64 = 900.0;
@@ -10,13 +10,14 @@ const BOT_LOOK_AHEAD: f64 = 60.0;
 pub(super) const BOT_WANDER_TIME: f64 = 2.0;
 
 impl World {
-    /// Aims at the nearest enemy in sight, or reports that the bot should wander. Bots use no
-    /// specials or power-ups.
+    /// Aims at the nearest Gopher in sight, or reports that the bot should wander. The Gophers are
+    /// the link's mirrors. Bots use no specials or power-ups.
     pub(super) fn decide(&self, bot: &Fighter, heading: f64) -> (Input, bool) {
         let target = self
+            .peer
             .players
             .values()
-            .filter(|other| other.alive && faction_of(other.id) != faction_of(bot.id))
+            .filter(|other| other.hp > 0)
             .map(|other| (other, (other.x - bot.x).hypot(other.y - bot.y)))
             .filter(|&(_, distance)| distance < BOT_SIGHT)
             .min_by(|a, b| a.1.total_cmp(&b.1));
