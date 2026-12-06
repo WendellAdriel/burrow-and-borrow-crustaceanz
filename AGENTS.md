@@ -1,30 +1,21 @@
 # Laravel for Rust Application
 
-This is a full-stack Laravel for Rust application with an Inertia + React + TypeScript + Tailwind frontend.
+This is the Crustaceanz game server for Burrow & Borrow, a Laravel for Rust application with no frontend. The Burrow & Borrow client (`WendellAdriel/burrow-and-borrow`) hosts the landing page and the game, and connects here over WebSockets. The Gopherz server (`WendellAdriel/burrow-and-borrow-gopherz`) links to this one so both factions share one arena.
 
 ## Project Layout
 
-- `src/app.rs` — Application configuration (`Application::configure()`), migrations, auth, routing, and middleware.
-- `src/routes/` — Route definitions (`web.rs`, `api.rs`, `channels.rs`).
+- `src/app.rs` — Application configuration (`Application::configure()`) and routing.
+- `src/routes/game.rs` — The bare routes: `/` redirects to the client, `/ws` serves players, `/link` serves the Gopherz server.
 - `src/http/handlers/` — Request handlers organized by resource.
-- `src/http/middleware/` — Application middleware (including `HandleInertiaRequests`).
-- `src/models/` — Database models and factories.
-- `src/config/` — Application configuration structs.
-- `src/console/` — Console commands.
-- `src/events/` & `src/listeners/` — Application events and listeners.
-- `database/migrations/` — SQL migrations.
-- `resources/js/pages/` — Inertia React page components.
-- `tests/` — Feature and direct component tests (`#[laravel::test]`).
+- `src/config/` — Application configuration structs (`arena.rs` reads `CLIENT_URL` and `ARENA_LINK_SECRET`).
+- `tests/` — Feature tests (`#[laravel::test]`) and WebSocket tests against a real listener.
 
 ## Commands
 
-- Run tests: `cargo test` (filter by name, e.g. `cargo test posts`)
-- Run app commands: `laravel <command>` (e.g. `laravel route:list`, `laravel list`, `laravel migrate`), or `cargo run -- <command>` if the `laravel` CLI is not installed
-- Lint Rust: `cargo clippy --all-targets`
+- Run every check CI runs: `make check` (fmt check, clippy with `-D warnings`, tests, `cargo audit`, `cargo deny check`)
+- Run tests: `cargo test` (filter by name, e.g. `cargo test link`)
+- Lint Rust: `cargo clippy --all-targets -- -D warnings`
 - Format Rust: `cargo fmt`
-- Typecheck frontend: `npm run types:check`
-- Lint/format frontend: `npm run check` / `npm run check:fix`
-- Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR)
 
 ## Conventions
 
