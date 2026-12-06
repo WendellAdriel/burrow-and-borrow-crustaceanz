@@ -74,6 +74,64 @@ async fn a_socket_that_does_not_join_first_is_closed(app: Application) {
 }
 
 #[laravel::test]
+async fn a_socket_that_floods_the_server_is_closed(app: Application) {
+    let address = serve(app).await;
+    let mut socket = joined(address).await;
+
+    for _ in 0..61 {
+        if socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.is_err() {
+            break;
+        }
+    }
+
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(frame))) => return frame,
+                Some(Ok(_)) => {}
+                _ => return None,
+            }
+        }
+    });
+    let frame = closed
+        .await
+        .expect("the socket stayed open")
+        .expect("closed without a reason");
+    assert_eq!((u16::from(frame.code), frame.reason.as_str()), (1008, "slow down"));
+}
+
+#[laravel::test]
+async fn a_socket_at_the_clients_pace_stays_open(app: Application) {
+    let address = serve(app).await;
+    let mut socket = joined(address).await;
+
+    for _ in 0..60 {
+        socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
+    }
+
+    let next = tokio::time::timeout(std::time::Duration::from_millis(300), socket.next()).await;
+    assert!(next.is_err(), "60 messages in a second ended the socket with {next:?}");
+}
+
+#[laravel::test]
+async fn one_address_past_its_share_is_told_why(app: Application) {
+    let address = serve(app).await;
+    let mut sockets = Vec::new();
+    for _ in 0..20 {
+        sockets.push(joined(address).await);
+    }
+
+    let (mut extra, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        extra.next().await,
+        Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1013 && frame.reason.contains("Too many games")
+    ));
+}
+
+#[laravel::test]
 async fn the_game_socket_refuses_other_sites(app: Application) {
     let address = serve(app).await;
 
@@ -247,6 +305,23 @@ async fn serve(app: Application) -> SocketAddr {
     let router = app.into_router().into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, router).await });
     address
+}
+
+/// Opens a game socket and joins, reading the welcome.
+async fn joined(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
+        .await
+        .unwrap();
+    socket
+        .send(Message::text(r#"{"type":"join","name":"Ferris"}"#))
+        .await
+        .unwrap();
+    let welcome = socket.next().await.unwrap().unwrap();
+    assert!(
+        welcome.to_text().is_ok_and(|text| text.contains(r#""type":"welcome""#)),
+        "got {welcome:?}"
+    );
+    socket
 }
 
 /// Opens a link session as the Gopherz server would.

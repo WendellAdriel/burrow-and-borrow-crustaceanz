@@ -322,6 +322,12 @@ fn join_names_are_cleaned() {
     assert_eq!(clean_name("  Ferris  "), "Ferris");
     assert_eq!(clean_name("   "), "Nameless crab");
     assert_eq!(clean_name("aaaaaaaaaaaaaaaé"), "aaaaaaaaaaaaaaa");
+    for offensive in ["sh1t head", "f u c k", "fu2ck"] {
+        assert_eq!(clean_name(offensive), "Nameless crab", "{offensive}");
+    }
+    for ordinary in ["Push It", "Scunthorpe"] {
+        assert_eq!(clean_name(ordinary), ordinary);
+    }
     assert_eq!(bot_name(super::CRUSTACEAN_BIT | 3), "Ferris #3");
 }
 
