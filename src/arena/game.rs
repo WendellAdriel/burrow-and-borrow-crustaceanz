@@ -13,20 +13,16 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use super::bots::BOT_WANDER_TIME;
-use super::engine::World;
+use super::engine::{TICK_RATE, World};
 use super::{ClientMessage, Faction, Map, Meter, PROTOCOL_VERSION, ServerMessage, decode_input, encode_frame};
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-/// The longest step after a stall, so nobody jumps through a wall.
-const MAX_STEP: f64 = 0.25;
 /// The shortest window a CPU reading covers. Over a few milliseconds, a burst of work elsewhere in
 /// the process reads as several CPUs' worth.
 const MIN_CPU_WINDOW: Duration = Duration::from_millis(100);
-/// Matches the channel pinned in rust-toolchain.toml.
-const RUNTIME: &str = "rust1.100.1";
-/// Linux's clock ticks per second for /proc times, fixed at 100 on every supported architecture.
-const CLOCK_TICKS: f64 = 100.0;
+/// The compiler that built this binary, such as `rust1.100.1`, recorded by build.rs.
+const RUNTIME: &str = concat!("rust", env!("RUSTC_VERSION"));
 
 /// How the arena is sized.
 #[derive(Debug, Clone, Copy)]
@@ -100,14 +96,14 @@ impl Game {
         let started = Instant::now();
         let (spawned, tick) = {
             let mut world = self.write();
-            let dt = world
-                .stepped_at
-                .map_or(1.0 / 20.0, |at| started.duration_since(at).as_secs_f64().min(MAX_STEP));
+            let dt = world.stepped_at.map_or(1.0 / f64::from(TICK_RATE), |at| {
+                started.duration_since(at).as_secs_f64()
+            });
             world.stepped_at = Some(started);
             (world.advance(dt), world.tick)
         };
         for id in spawned {
-            tokio::spawn(Arc::clone(self).run_bot(id));
+            laravel::task::spawn(Arc::clone(self).run_bot(id));
         }
         self.ticks.send_replace(tick);
 
@@ -217,6 +213,7 @@ impl Game {
 
         let mut ticks = self.ticks.subscribe();
         let mut meter = tokio::time::interval(Duration::from_secs(1));
+        meter.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         meter.reset();
         let mut was_alive = true;
 
@@ -399,29 +396,30 @@ async fn flush_close(mut socket: WebSocket) {
     let _ = socket.recv().await;
 }
 
-/// The process's user and system CPU time, from Linux's /proc/self/stat.
+/// The process's user and system CPU time, from `getrusage`, the same source the Gopherz meter reads.
 fn process_cpu_time() -> Duration {
-    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+    // SAFETY: `rusage` is plain integers, so all zeroes is a valid value for getrusage to overwrite.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `usage` is a valid, writable rusage for the duration of the call.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) } != 0 {
         return Duration::ZERO;
+    }
+    let time = |t: libc::timeval| {
+        Duration::from_secs(u64::try_from(t.tv_sec).unwrap_or(0))
+            + Duration::from_micros(u64::try_from(t.tv_usec).unwrap_or(0))
     };
-    // Fields after the command name, which ends at the last ')': utime and stime are the 12th and 13th.
-    let fields: Vec<&str> = stat
-        .rsplit_once(')')
-        .map_or(Vec::new(), |(_, rest)| rest.split_whitespace().collect());
-    let ticks: f64 = [11, 12]
-        .iter()
-        .filter_map(|&i| fields.get(i)?.parse::<f64>().ok())
-        .sum();
 
-    Duration::from_secs_f64(ticks / CLOCK_TICKS)
+    time(usage.ru_utime) + time(usage.ru_stime)
 }
 
-/// The process's resident memory, from Linux's /proc/self/statm.
+/// The process's resident memory, from Linux's /proc/self/statm in pages of the real page size.
 fn resident_bytes() -> u64 {
     let pages = std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|statm| statm.split_whitespace().nth(1)?.parse::<u64>().ok())
         .unwrap_or(0);
+    // SAFETY: sysconf only reads a system constant.
+    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
 
-    pages * 4096
+    pages * page_size
 }

@@ -10,8 +10,8 @@ use laravel::http::Request;
 use crate::arena::Game;
 use crate::config::arena::Arena;
 
-/// Largest message a player may send; game input is a few bytes.
-const MAX_MESSAGE_SIZE: usize = 4 << 10;
+/// Largest message a player may send, as protocol/PROTOCOL.md sets it.
+const MAX_MESSAGE_SIZE: usize = 512;
 
 /// Upgrades the request to a WebSocket and plays the visitor's game on it. Each IP address may hold
 /// only a few sockets at once.

@@ -131,6 +131,7 @@ dependencies = [
  "fastrand",
  "futures-util",
  "laravel-rust",
+ "libc",
  "mimalloc",
  "serde",
  "serde_json",
