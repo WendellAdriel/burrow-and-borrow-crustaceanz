@@ -417,8 +417,7 @@ impl World {
         victim
     }
 
-    /// Damages one of our Crustaceanz and tells the shooter's server, which awards the points. A
-    /// shooter on this server, only possible in tests, scores here.
+    /// Damages one of our Crustaceanz and tells the shooter's server, which awards the points.
     fn hit(&mut self, shot: &Shot, victim: u32) {
         let killer = self.name_of(shot.shooter);
         let now = self.now;
@@ -434,14 +433,12 @@ impl World {
             fighter.killer_faction = faction_name(shot.faction);
         }
 
-        self.award(shot.shooter, HIT_POINTS);
         self.emit(Event::Hit {
             bullet_id: shot.id,
             shooter_id: shot.shooter,
             victim_id: victim,
         });
         if killed {
-            self.award(shot.shooter, KILL_POINTS);
             self.emit(Event::Kill {
                 shooter_id: shot.shooter,
                 victim_id: victim,

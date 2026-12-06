@@ -385,25 +385,6 @@ fn holding_fire_through_death_does_not_burst_on_respawn() {
     );
 }
 
-#[test]
-fn shooters_earn_a_point_per_hit_and_ten_per_kill() {
-    let mut world = world(0);
-    let shooter = join(&mut world, 1500.0, 1600.0);
-    let mut victim = Fighter::new(ENEMY, "Ada".to_owned(), false);
-    (victim.x, victim.y, victim.hp, victim.alive) = (1700.0, 1600.0, MAX_HP, true);
-    world.players.insert(ENEMY, victim);
-    steer(&world, shooter, fire());
-
-    run(&mut world, 1.2);
-
-    assert!(
-        !fighter(&world, ENEMY).alive,
-        "victim alive with {} hp",
-        fighter(&world, ENEMY).hp
-    );
-    assert_eq!(fighter(&world, shooter).score, 5 + 10);
-}
-
 // Link tests stand in for the Gopherz server: they open a session by hand, feed the world link
 // ticks, and read the events it queues for the peer.
 
