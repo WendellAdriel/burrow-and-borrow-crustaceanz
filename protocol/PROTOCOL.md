@@ -25,8 +25,10 @@ This folder is the source of truth for every message between the client and the 
 - **IDs**: player and bullet IDs are `u32`. Each server allocates its own and sets the top bit (`0x80000000`) for Crustaceanz, so IDs never collide and `id >>> 31` is the faction. ID `0` is never used.
 - **Positions** are fixed point in sixteenths of a unit: `u16 = round(clamp(v, 0, 4095.9375) × 16)`. Decoded, a position is `u16 / 16`.
 - **Angles** are radians in an `i16`: `units = round(angle × 32768 / π)`, then wrapped into `-32768..32767` modulo 65536, so `7` radians comes out as `7 - 2π`. Decoded, an angle is `units × π / 32768`, so `π` comes back as `-π`.
+- **Bad numbers**: encoders write `0` for a position that is NaN, and for an angle that is NaN, infinite, or so large that `angle × 32768 / π` is `2^62` or more.
 - **Rounding** is half away from zero in every language. JavaScript's `Math.round` rounds `-0.5` to `0`, so the client rounds the absolute value and restores the sign.
-- **Names** are UTF-8, at most 16 bytes. Decoders reject longer names and invalid UTF-8.
+- **Names** are UTF-8, at most 16 bytes. The server cleans a `join` name once: it trims spaces, falls back to a generated name when nothing is left, and cuts it to 16 bytes at a character boundary. Encoders apply the same cut, so they never split a character. Decoders reject longer names and invalid UTF-8.
+- **Bot names** are never sent in player records. A bot is `Gopher #n` or `Ferris #n`, where `n` is its ID without the faction bit.
 - **Power-up kinds**: `1` speed, `2` rapid fire.
 
 ## Player record
@@ -55,13 +57,13 @@ Flags: bit 0 `human`, bit 1 `shield` (Borrow Checker), bit 2 `protected` (spawn 
 
 ### Input (binary, kind `1`, exactly 7 bytes)
 
-| Field      | Type | Notes                                              |
-| ---------- | ---- | -------------------------------------------------- |
-| kind       | u8   | `1`                                                |
-| buttons    | u8   | bit 0 fire, bit 1 special. Other bits are ignored. |
-| move angle | i16  | direction to walk                                  |
-| move power | u8   | `0` stands still, `255` is full speed              |
-| aim angle  | i16  | direction to shoot                                 |
+| Field      | Type | Notes                                                                                |
+| ---------- | ---- | ------------------------------------------------------------------------------------ |
+| kind       | u8   | `1`                                                                                  |
+| buttons    | u8   | bit 0 fire, bit 1 special. Other bits are ignored.                                   |
+| move angle | i16  | direction to walk                                                                    |
+| move power | u8   | `0` stands still, `255` is full speed. The client clamps and rounds into this range. |
+| aim angle  | i16  | direction to shoot                                                                   |
 
 Keyboards send power `0` or `255`. A touch joystick sends anything in between. The client sends input when it changes and at least every 100 ms, which also keeps the socket open through Cloud's 20 s idle timeout.
 
@@ -89,7 +91,7 @@ Then the players (player records), bullets, and power-ups.
 - Players of both factions share the list. The faction comes from the ID's top bit.
 - Bullet: `u16 x`, `u16 y`, `i16 angle`, `u8 faction`.
 - Power-up: `u8 id`, `u8 kind`, `u16 x`, `u16 y`. Only power-ups waiting to be picked up are sent.
-- Encoders send at most 96 players, 256 bullets, and 16 power-ups, dropping the rest. Decoders reject frames over these caps and frames with no players.
+- Encoders send at most 96 players, 256 bullets, and 16 power-ups, dropping the rest. Servers list players and bullets nearest to the receiving player first, so the ones dropped are the farthest. Decoders reject frames over these caps and frames with no players.
 
 ### Text messages
 
@@ -108,14 +110,14 @@ Then the players (player records), bullets, and power-ups.
 
 ### `tick` (binary, kind `16`, 20 per second each way)
 
-| Field        | Type | Notes                               |
-| ------------ | ---- | ----------------------------------- |
-| kind         | u8   | `16`                                |
-| tick         | u32  | the sender's tick                   |
-| player count | u16  | `0..128`, the sender's faction only |
-| players      |      | player records                      |
-| event count  | u16  | `0..1024`                           |
-| events       |      | `u8 type` and the payload below     |
+| Field        | Type | Notes                                |
+| ------------ | ---- | ------------------------------------ |
+| kind         | u8   | `16`                                 |
+| tick         | u32  | the sender's tick                    |
+| player count | u16  | `0..128`, the sender's whole faction |
+| players      |      | player records                       |
+| event count  | u16  | `0..1024`                            |
+| events       |      | `u8 type` and the payload below      |
 
 | Event     | Type | Payload                                                        | Sent by               |
 | --------- | ---- | -------------------------------------------------------------- | --------------------- |
@@ -127,7 +129,7 @@ Then the players (player records), bullets, and power-ups.
 | `hit`     | 6    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                | the victim's server   |
 | `kill`    | 7    | `u32 shooterId`, `u32 victimId`                                | the victim's server   |
 
-Encoders never exceed the caps. Decoders reject a tick over the caps, an unknown event type, or trailing bytes.
+Every tick lists every player of the sender's faction, so a player missing from a tick has left. A faction never has more than 128 players. A sender holds events over the cap for its next tick rather than dropping them. Encoders skip events of an unknown type. Decoders reject a tick over the caps, an unknown event type, or trailing bytes.
 
 ### Text messages
 
@@ -143,6 +145,8 @@ Encoders never exceed the caps. Decoders reject a tick over the caps, an unknown
 
 - **Bullets** fly in a straight line at 900 units/s for 900 units from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.
 - **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected player is never hit. The shooter's server removes the bullet and awards +1 per `hit` and +10 per `kill`.
-- **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz owns odd IDs. A player touching another server's power-up makes their server send `claim`. The owner answers every claim it grants, and its own pickups, with `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the player.
+- **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz owns odd IDs. A player touching another server's power-up makes their server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the player.
 - **Specials** have a 15 s cooldown. Goroutine Burst fires 12 bullets in a circle, each sent as a `bullet` event after a `special` event. Borrow Checker sets the `shield` flag for 2 s.
-- **Link loss**: each side keeps its own faction playing against its bots and clears `linkUp`. On reconnect, both sides send `hello`, a full `tick`, and a `spawn` for every power-up waiting to be picked up.
+- **Link loss**: each side keeps its own faction playing against its bots, clears `linkUp`, and forgets the other side's players, bullets, and power-ups.
+- **Link open**: every time the link opens, including the first time, both sides send `hello`, then a `spawn` for every power-up of theirs waiting to be picked up in their first `tick`.
+- **Link auth**: the dialer sends `ARENA_LINK_SECRET` as a bearer token over TLS. Gopherz always dials, set by `PEER_URL`.

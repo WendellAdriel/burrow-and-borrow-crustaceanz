@@ -73,6 +73,42 @@
             "hex": "01010000ff17fc"
         },
         {
+            "name": "joystick power past the ends clamps",
+            "value": {
+                "fire": false,
+                "special": false,
+                "moveAngle": 1,
+                "movePower": 300.4,
+                "aimAngle": 1
+            },
+            "decoded": {
+                "fire": false,
+                "special": false,
+                "moveAngle": 0.9999637261029524,
+                "movePower": 255,
+                "aimAngle": 0.9999637261029524
+            },
+            "hex": "0100be28ffbe28"
+        },
+        {
+            "name": "joystick power rounds",
+            "value": {
+                "fire": false,
+                "special": false,
+                "moveAngle": 1,
+                "movePower": 127.5,
+                "aimAngle": 1
+            },
+            "decoded": {
+                "fire": false,
+                "special": false,
+                "moveAngle": 0.9999637261029524,
+                "movePower": 128,
+                "aimAngle": 0.9999637261029524
+            },
+            "hex": "0100be2880be28"
+        },
+        {
             "name": "decoders ignore unknown button bits",
             "decoded": {
                 "fire": true,
