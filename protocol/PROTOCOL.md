@@ -13,7 +13,7 @@ This folder is the source of truth for every message between the client and the 
 | Player to their faction server | `wss://<faction>.laravel.cloud/ws`     | The client         |
 | Server link                    | `wss://crustaceanz.laravel.cloud/link` | The Gopherz server |
 
-- A player connects only to the server of the faction they picked. The first message must be a `join` text message, sent within 5 s.
+- A player connects only to the server of the faction they picked. Servers close a player socket that sends a message over 512 bytes. The first message must be a `join` text message, sent within 5 s.
 - The link sends the shared `ARENA_LINK_SECRET` as a bearer token. Both sides open with a `hello` text message and drop the link when the `protocol` numbers differ.
 - The server sends the `welcome` text message with its `protocol` number. The client stops when it does not match its own.
 - Binary messages carry no version byte. The version is agreed once per connection by `welcome` and `hello`, and changing any layout below means bumping it.
@@ -27,7 +27,7 @@ This folder is the source of truth for every message between the client and the 
 - **Angles** are radians in an `i16`: `units = round(angle × 32768 / π)`, then wrapped into `-32768..32767` modulo 65536, so `7` radians comes out as `7 - 2π`. Decoded, an angle is `units × π / 32768`, so `π` comes back as `-π`.
 - **Bad numbers**: encoders write `0` for a position that is NaN, and for an angle that is NaN, infinite, or so large that `angle × 32768 / π` is `2^62` or more.
 - **Rounding** is half away from zero in every language. JavaScript's `Math.round` rounds `-0.5` to `0`, so the client rounds the absolute value and restores the sign.
-- **Names** are UTF-8, at most 16 bytes. The server cleans a `join` name once: it trims spaces, falls back to a generated name when nothing is left, and cuts it to 16 bytes at a character boundary. Encoders apply the same cut, so they never split a character. Decoders reject longer names and invalid UTF-8.
+- **Names** are UTF-8, at most 16 bytes. The server cleans a `join` name once: it trims spaces, falls back to `Nameless gopher` or `Nameless crab` when nothing is left, and cuts it to 16 bytes at a character boundary. Encoders apply the same cut, so they never split a character. Decoders reject longer names and invalid UTF-8.
 - **Bot names** are never sent in player records. A bot is `Gopher #n` or `Ferris #n`, where `n` is its ID without the faction bit.
 - **Power-up kinds**: `1` speed, `2` rapid fire.
 
