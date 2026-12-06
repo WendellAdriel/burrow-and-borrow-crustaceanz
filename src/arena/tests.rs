@@ -346,3 +346,60 @@ fn one_address_cannot_hold_more_sockets_than_its_share() {
     drop(seat);
     assert!(game.admit(address).is_some(), "the address never got its socket back");
 }
+
+#[test]
+fn a_long_step_cannot_carry_a_player_through_a_wall() {
+    let mut world = world(0);
+    let id = join(&mut world, 580.0, 500.0);
+    world.players.get_mut(&id).unwrap().speed_until = 100.0;
+    steer(&world, id, walk(0.0));
+
+    world.advance(0.25);
+
+    assert!(
+        fighter(&world, id).x <= 580.0,
+        "x {}, want the wall at 600 to hold",
+        fighter(&world, id).x
+    );
+}
+
+#[test]
+fn holding_fire_through_death_does_not_burst_on_respawn() {
+    let mut world = world(0);
+    let id = join(&mut world, 1500.0, 1600.0);
+    run(&mut world, SPAWN_PROTECTION);
+    steer(&world, id, fire());
+    for _ in 0..5 {
+        shoot_at(&mut world, id);
+    }
+    run(&mut world, 3.0);
+    assert!(fighter(&world, id).alive, "not respawned");
+
+    let before = world.bullets.next_id;
+    run(&mut world, 1.0);
+
+    assert_eq!(
+        world.bullets.next_id - before,
+        4,
+        "shots in the first second after respawn"
+    );
+}
+
+#[test]
+fn shooters_earn_a_point_per_hit_and_ten_per_kill() {
+    let mut world = world(0);
+    let shooter = join(&mut world, 1500.0, 1600.0);
+    let mut victim = Fighter::new(ENEMY, "Ada".to_owned(), false);
+    (victim.x, victim.y, victim.hp, victim.alive) = (1700.0, 1600.0, MAX_HP, true);
+    world.players.insert(ENEMY, victim);
+    steer(&world, shooter, fire());
+
+    run(&mut world, 1.2);
+
+    assert!(
+        !fighter(&world, ENEMY).alive,
+        "victim alive with {} hp",
+        fighter(&world, ENEMY).hp
+    );
+    assert_eq!(fighter(&world, shooter).score, 5 + 10);
+}

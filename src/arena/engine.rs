@@ -40,6 +40,10 @@ const SPEED_BOOST: f64 = 1.4;
 
 const TOP_SCORES: usize = 10;
 
+/// Caps one step after a stall at one tick's worth, so nobody moves farther than the thinnest wall
+/// (60 units) in a step, even with Speed.
+const MAX_STEP: f64 = 1.0 / TICK_RATE as f64;
+
 /// Absorbs float drift when comparing the world clock with a deadline.
 pub(super) const TIME_SLACK: f64 = 1e-6;
 
@@ -148,6 +152,7 @@ impl World {
 
     /// Runs one step of the simulation and returns the bots it added, which need a task each.
     pub(super) fn advance(&mut self, dt: f64) -> Vec<u32> {
+        let dt = dt.min(MAX_STEP);
         self.tick = self.tick.wrapping_add(1);
         self.now += dt;
         let spawned = self.populate();
@@ -452,6 +457,9 @@ fn respawn(fighter: &mut Fighter, map: &Map, now: f64) {
     fighter.hp = MAX_HP;
     fighter.alive = true;
     fighter.protected_until = now + SPAWN_PROTECTION;
+    // A trigger held through death must not replay the shots missed while dead.
+    fighter.was_firing = false;
+    fighter.next_fire_at = now;
 }
 
 pub(super) fn faction_of(id: u32) -> u8 {
