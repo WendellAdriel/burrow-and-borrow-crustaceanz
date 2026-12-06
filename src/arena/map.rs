@@ -13,12 +13,7 @@ pub struct Rect {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Obstacle {
-    Rect {
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-    },
+    Rect(Rect),
     /// Centered on `x`, `y`.
     Circle {
         x: f64,

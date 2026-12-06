@@ -172,9 +172,20 @@ pub(super) fn put_player(buf: &mut Vec<u8>, player: &Player) {
         return;
     }
 
-    let name = &player.name.as_bytes()[..player.name.len().min(MAX_NAME_BYTES)];
+    let name = cut_name(&player.name);
     buf.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
-    buf.extend_from_slice(name);
+    buf.extend_from_slice(name.as_bytes());
+}
+
+/// Shortens `name` to [`MAX_NAME_BYTES`] without splitting a character.
+#[must_use]
+pub fn cut_name(name: &str) -> &str {
+    let mut end = name.len().min(MAX_NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    &name[..end]
 }
 
 pub(super) fn put_count_u16(buf: &mut Vec<u8>, count: usize) {
@@ -182,14 +193,19 @@ pub(super) fn put_count_u16(buf: &mut Vec<u8>, count: usize) {
 }
 
 pub(super) fn put_position(buf: &mut Vec<u8>, value: f64) {
-    // Clamped first, so the cast cannot overflow.
+    // Clamped first, so the cast cannot overflow. NaN casts to 0.
     let fixed = (value.clamp(0.0, MAX_POSITION) * FIXED_SCALE).round() as u16;
     buf.extend_from_slice(&fixed.to_le_bytes());
 }
 
 pub(super) fn put_angle(buf: &mut Vec<u8>, angle: f64) {
-    // The angle encoding wraps into 16 bits.
-    let units = (angle * 32768.0 / PI).round() as i64 as u16;
+    let scaled = angle * 32768.0 / PI;
+    // Non-finite and huge angles encode as 0. Otherwise the cast to u16 wraps into 16 bits, as the encoding wants.
+    let units = if scaled.is_finite() && scaled.abs() < 2f64.powi(62) {
+        scaled.round() as i64 as u16
+    } else {
+        0
+    };
     buf.extend_from_slice(&units.to_le_bytes());
 }
 

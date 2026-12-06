@@ -1,8 +1,8 @@
 use std::fmt::Write;
 
 use app::arena::{
-    ClientMessage, Frame, Input, LinkMessage, LinkTick, Map, Obstacle, ServerMessage, decode_input, decode_link_tick,
-    encode_frame, encode_link_tick,
+    ClientMessage, Event, Frame, Input, LinkMessage, LinkTick, Map, Obstacle, Player, Rect, ServerMessage,
+    decode_input, decode_link_tick, encode_frame, encode_link_tick,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,7 +20,7 @@ struct Vectors<T> {
 #[serde(bound = "T: DeserializeOwned")]
 struct Case<T> {
     name: String,
-    value: Option<T>,
+    value: Option<Value>,
     decoded: T,
     hex: String,
 }
@@ -46,6 +46,10 @@ fn load<T: DeserializeOwned>(file: &str) -> T {
     serde_json::from_str(&data).unwrap()
 }
 
+fn value_of<T: DeserializeOwned>(value: Option<Value>) -> T {
+    serde_json::from_value(value.expect("vector has a value")).unwrap()
+}
+
 fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
@@ -64,7 +68,7 @@ fn hex(bytes: &[u8]) -> String {
 fn frames_encode_to_the_golden_bytes() {
     for case in load::<Vectors<Frame>>("frame.json").cases {
         let mut buf = Vec::new();
-        encode_frame(&mut buf, case.value.as_ref().unwrap());
+        encode_frame(&mut buf, &value_of(case.value));
 
         assert_eq!(hex(&buf), case.hex, "{}", case.name);
     }
@@ -92,7 +96,7 @@ fn link_ticks_round_trip_the_golden_bytes() {
 
     for case in vectors.cases {
         let mut buf = Vec::new();
-        encode_link_tick(&mut buf, case.value.as_ref().unwrap());
+        encode_link_tick(&mut buf, &value_of(case.value));
 
         assert_eq!(hex(&buf), case.hex, "{}", case.name);
         assert_eq!(decode_link_tick(&buf).unwrap(), case.decoded, "{}", case.name);
@@ -130,7 +134,7 @@ fn the_map_keeps_everything_inside_the_arena() {
     assert!(!map.obstacles.is_empty() && !map.power_ups.is_empty());
     for obstacle in &map.obstacles {
         let fits = match *obstacle {
-            Obstacle::Rect { x, y, w, h } => inside(x, y, w, h),
+            Obstacle::Rect(Rect { x, y, w, h }) => inside(x, y, w, h),
             Obstacle::Circle { x, y, r } => inside(x - r, y - r, 2.0 * r, 2.0 * r),
         };
         assert!(fits, "{obstacle:?} leaves the arena");
@@ -144,4 +148,43 @@ fn the_map_keeps_everything_inside_the_arena() {
             "{spot:?}"
         );
     }
+}
+
+#[test]
+fn bad_numbers_encode_as_zero() {
+    let tick = LinkTick {
+        tick: 1,
+        players: vec![Player {
+            id: 1,
+            x: f64::NAN,
+            y: 10.0,
+            angle: f64::INFINITY,
+            hp: 1,
+            flags: 0,
+            name: String::new(),
+        }],
+        events: vec![Event::Bullet {
+            bullet_id: 2,
+            shooter_id: 1,
+            x: 10.0,
+            y: f64::NAN,
+            angle: f64::NAN,
+        }],
+    };
+    let mut buf = Vec::new();
+
+    encode_link_tick(&mut buf, &tick);
+
+    let decoded = decode_link_tick(&buf).unwrap();
+    assert_eq!((decoded.players[0].x, decoded.players[0].angle), (0.0, 0.0));
+    assert_eq!(
+        decoded.events[0],
+        Event::Bullet {
+            bullet_id: 2,
+            shooter_id: 1,
+            x: 10.0,
+            y: 0.0,
+            angle: 0.0
+        }
+    );
 }
