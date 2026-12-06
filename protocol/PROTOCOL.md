@@ -141,10 +141,33 @@ Every tick lists every player of the sender's faction, so a player missing from 
 
 `scores` and `meter` are sent once a second and cover the sender's faction.
 
+- **Sessions**: a server keeps one link session. A new session replaces the old one. The first message each way must be `hello` within 5 s, from the other faction, with the same `protocol`. Otherwise the link closes with code 1008.
+- **Round trip**: each side sends a WebSocket ping once a second and reports the latest round trip as `linkRttMillis`.
+- **Probe**: `/link/probe` takes the same bearer token and echoes every message back. `link:probe` dials it so a measurement never replaces the live session.
+- **Back-pressure**: a sender that can't hand a tick to a peer that is 64 messages behind drops the link, and the reconnect resynchronizes both sides.
+- **Reconnect**: the dialer retries after 1 s, doubling up to 10 s, and starts again at 1 s after a session that lasted 10 s.
+
+## Stats
+
+`GET /stats` on either server returns the shared arena as JSON, with `Access-Control-Allow-Origin` set to the client's origin. The landing page shows it. It refreshes once a second.
+
+```json
+{
+    "linkUp": true,
+    "linkRttMillis": 37.1,
+    "factions": { "gopherz": { "score": 120, "players": 21, "humans": 1 }, "crustaceanz": { ... } },
+    "meters": { "gopherz": { ...meter }, "crustaceanz": { ...meter } }
+}
+```
+
+While the link is down, `linkRttMillis` and the other faction's meter are left out, and the other faction's score counts as zero.
+
 ## Game rules on the wire
 
+- **Mirrors**: each server keeps the other faction's players from the latest `tick` and draws them in frames. It never moves, damages, or scores them itself.
+- **Headcount**: bots keep each side at `max(20, humans on either side)`, so a popular faction gets bot opponents to match. Humans count from the `human` flag in each side's records.
 - **Bullets** fly in a straight line at 900 units/s for 900 units from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.
-- **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected player is never hit. The shooter's server removes the bullet and awards +1 per `hit` and +10 per `kill`.
+- **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected player is never hit. The shooter's server removes the bullet and awards +1 per `hit` and +10 per `kill`. A server shows the other faction's bullets from `bullet` events and flies them on the shared map, so it can decide their hits on its own players.
 - **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz owns odd IDs. A player touching another server's power-up makes their server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the player.
 - **Specials** have a 15 s cooldown. Goroutine Burst fires 12 bullets in a circle, each sent as a `bullet` event after a `special` event. Borrow Checker sets the `shield` flag for 2 s.
 - **Link loss**: each side keeps its own faction playing against its bots, clears `linkUp`, and forgets the other side's players, bullets, and power-ups.

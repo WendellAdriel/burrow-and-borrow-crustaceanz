@@ -111,5 +111,69 @@
                 "players": 21
             }
         }
+    ],
+    "stats": [
+        {
+            "linkUp": true,
+            "linkRttMillis": 37.1,
+            "factions": {
+                "gopherz": {
+                    "score": 120,
+                    "players": 21,
+                    "humans": 1
+                },
+                "crustaceanz": {
+                    "score": 95,
+                    "players": 21,
+                    "humans": 0
+                }
+            },
+            "meters": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "rssBytes": 41943040,
+                    "cpuPercent": 12.5,
+                    "stepMicros": 85.25,
+                    "tasks": 64,
+                    "bytesPerSecond": 180000,
+                    "players": 23
+                },
+                "crustaceanz": {
+                    "runtime": "rust1.100.1",
+                    "rssBytes": 18874368,
+                    "cpuPercent": 9.75,
+                    "stepMicros": 61.5,
+                    "tasks": 31,
+                    "bytesPerSecond": 176000,
+                    "players": 21
+                }
+            }
+        },
+        {
+            "linkUp": false,
+            "factions": {
+                "gopherz": {
+                    "score": 120,
+                    "players": 20,
+                    "humans": 0
+                },
+                "crustaceanz": {
+                    "score": 0,
+                    "players": 0,
+                    "humans": 0
+                }
+            },
+            "meters": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "rssBytes": 41943040,
+                    "cpuPercent": 12.5,
+                    "stepMicros": 85.25,
+                    "tasks": 64,
+                    "bytesPerSecond": 180000,
+                    "players": 23
+                }
+            }
+        }
     ]
 }
