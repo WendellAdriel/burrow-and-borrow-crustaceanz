@@ -4,7 +4,7 @@ use super::frame::{DecodeError, Player, Reader, put_angle, put_count_u16, put_pl
 
 const LINK_TICK_KIND: u8 = 16;
 const MAX_LINK_PLAYERS: usize = 128;
-const MAX_LINK_EVENTS: usize = 1024;
+pub(super) const MAX_LINK_EVENTS: usize = 1024;
 
 /// One link event. See `protocol/PROTOCOL.md` for which server sends each one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,16 +56,17 @@ impl Event {
     }
 }
 
-/// What one server tells the other each tick: its own faction's players and events.
+/// What one server tells the other each tick: its own faction's players and events. The engine
+/// encodes ticks with borrowed names, like frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LinkTick {
+pub struct LinkTick<N = String> {
     pub tick: u32,
-    pub players: Vec<Player>,
+    pub players: Vec<Player<N>>,
     pub events: Vec<Event>,
 }
 
 /// Appends `tick` to `buf`, dropping players and events over the caps.
-pub fn encode_link_tick(buf: &mut Vec<u8>, tick: &LinkTick) {
+pub fn encode_link_tick<N: AsRef<str>>(buf: &mut Vec<u8>, tick: &LinkTick<N>) {
     let players = &tick.players[..tick.players.len().min(MAX_LINK_PLAYERS)];
     let events = &tick.events[..tick.events.len().min(MAX_LINK_EVENTS)];
 

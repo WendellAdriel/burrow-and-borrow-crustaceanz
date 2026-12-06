@@ -96,7 +96,7 @@ fn link_ticks_round_trip_the_golden_bytes() {
 
     for case in vectors.cases {
         let mut buf = Vec::new();
-        encode_link_tick(&mut buf, &value_of(case.value));
+        encode_link_tick(&mut buf, &value_of::<LinkTick>(case.value));
 
         assert_eq!(hex(&buf), case.hex, "{}", case.name);
         assert_eq!(decode_link_tick(&buf).unwrap(), case.decoded, "{}", case.name);
