@@ -322,13 +322,31 @@ fn join_names_are_cleaned() {
     assert_eq!(clean_name("  Ferris  "), "Ferris");
     assert_eq!(clean_name("   "), "Nameless crab");
     assert_eq!(clean_name("aaaaaaaaaaaaaaaé"), "aaaaaaaaaaaaaaa");
-    for offensive in ["sh1t head", "f u c k", "fu2ck"] {
+    for offensive in ["sh1t head", "f u c k", "fu2ck", "Kevin's big dicky"] {
         assert_eq!(clean_name(offensive), "Nameless crab", "{offensive}");
     }
     for ordinary in ["Push It", "Scunthorpe"] {
         assert_eq!(clean_name(ordinary), ordinary);
     }
     assert_eq!(bot_name(super::CRUSTACEAN_BIT | 3), "Ferris #3");
+}
+
+#[test]
+fn the_name_filter_agrees_with_every_repo() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        offensive: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        cases: Vec<Case>,
+    }
+
+    let vectors: Vectors = serde_json::from_str(include_str!("../../protocol/vectors/names.json")).unwrap();
+    for case in vectors.cases {
+        assert_eq!(super::names::is_offensive(&case.name), case.offensive, "{}", case.name);
+    }
 }
 
 #[test]
