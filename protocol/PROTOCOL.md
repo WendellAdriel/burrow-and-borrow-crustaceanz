@@ -68,6 +68,14 @@ Flags: bit 0 `human`, bit 1 `shield` (Borrow Checker), bit 2 `protected` (spawn 
 
 Keyboards send power `0` or `255`. A touch joystick sends anything in between. The client sends input when it changes and at least every 100 ms, which also keeps the socket open through Cloud's 20 s idle timeout, but no more than 40 times a second.
 
+### `ping` (text)
+
+```json
+{ "type": "ping" }
+```
+
+The client times its round trip once a second, with at most one ping waiting. The server answers with `pong` right after its next frame, so the round trip includes the wait for the step, as input does. The client uses it to predict its own player: it moves them locally at once and compares each frame's position with where it predicted them one round trip earlier. A server that does not know `ping` ignores it, and the client then draws its player from frames alone.
+
 ## Server to client
 
 ### Frame (binary, kind `1`, 20 per second)
@@ -101,6 +109,7 @@ Then the players (player records), bullets, and power-ups.
 { "type": "death", "killer": "Ferris #3", "killerFaction": "crustaceanz" }
 { "type": "scores", "factions": { "gopherz": { "score": 120, "players": 21, "humans": 1 }, "crustaceanz": { ... } }, "top": [{ "name": "Ada", "faction": "gopherz", "score": 31, "bot": false }] }
 { "type": "meter", "gopherz": { ...meter }, "crustaceanz": { ...meter }, "linkRttMillis": 44.5 }
+{ "type": "pong" }
 ```
 
 - `scores` is sent once a second. `top` holds at most 10 players, highest score first.

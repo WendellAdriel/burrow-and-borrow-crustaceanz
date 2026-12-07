@@ -271,6 +271,7 @@ impl Game {
         meter.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         meter.reset();
         let mut was_alive = true;
+        let mut pong_due = false;
         let mut budget = Budget::full(Instant::now());
 
         loop {
@@ -284,6 +285,9 @@ impl Game {
                             Ok(input) => controls.set(input),
                             Err(_) => return close(socket, close_code::UNSUPPORTED, "malformed input").await,
                         },
+                        Some(Ok(Message::Text(text))) => {
+                            pong_due |= matches!(serde_json::from_str(&text), Ok(ClientMessage::Ping));
+                        }
                         Some(Ok(Message::Close(_))) => return flush_close(socket).await,
                         Some(Ok(_)) => {}
                         _ => return,
@@ -307,6 +311,9 @@ impl Game {
                         death
                     };
                     if !self.send(&mut socket, Message::binary(frame)).await {
+                        return;
+                    }
+                    if std::mem::take(&mut pong_due) && !self.send_json(&mut socket, &ServerMessage::Pong).await {
                         return;
                     }
                     if let Some(death) = death && !self.send_json(&mut socket, &death).await {

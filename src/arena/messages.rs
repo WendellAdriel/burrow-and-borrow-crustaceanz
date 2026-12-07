@@ -54,7 +54,11 @@ pub struct LinkScore {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ClientMessage {
-    Join { name: String },
+    Join {
+        name: String,
+    },
+    /// Times the round trip; the server answers with `Pong` right after its next frame.
+    Ping,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +87,7 @@ pub enum ServerMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         link_rtt_millis: Option<f64>,
     },
+    Pong,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

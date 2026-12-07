@@ -141,6 +141,36 @@ async fn one_address_past_its_share_is_told_why(app: Application) {
 }
 
 #[laravel::test]
+async fn a_ping_is_answered_with_a_pong_right_after_the_next_frame(app: Application) {
+    let game = Arc::<Game>::from(app.resolve::<Game>().await);
+    let address = serve(app).await;
+    let mut socket = joined(address).await;
+    socket.send(Message::text(r#"{"type":"ping"}"#)).await.unwrap();
+
+    // The ping and the step race, so the world steps until the pong comes.
+    let mut before = None;
+    let mut pong = false;
+    'stepping: for _ in 0..40 {
+        game.step();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(std::time::Duration::from_millis(50), socket.next()).await
+        {
+            if message.to_text().is_ok_and(|text| text == r#"{"type":"pong"}"#) {
+                pong = true;
+                break 'stepping;
+            }
+            before = Some(message);
+        }
+    }
+
+    assert!(pong, "no pong");
+    assert!(
+        matches!(before, Some(Message::Binary(_))),
+        "the pong followed {before:?}, want a frame"
+    );
+}
+
+#[laravel::test]
 async fn a_join_with_no_name_is_closed_with_a_reason(app: Application) {
     let address = serve(app).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
