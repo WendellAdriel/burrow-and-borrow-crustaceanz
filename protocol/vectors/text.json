@@ -1,131 +1,387 @@
 {
-    "client": [
+    "viewer": [
         {
-            "type": "join",
-            "name": "Ada"
+            "type": "view",
+            "x": 3200,
+            "y": 1800,
+            "w": 1600,
+            "h": 900
         }
     ],
     "server": [
         {
             "type": "welcome",
-            "protocol": 1,
-            "id": 7,
-            "faction": "gopherz",
-            "name": "Ada"
+            "protocol": 2,
+            "server": "gopherz"
         },
         {
-            "type": "death",
-            "killer": "Ferris #3",
-            "killerFaction": "crustaceanz"
-        },
-        {
-            "type": "scores",
+            "type": "battle",
+            "id": 1796659200,
+            "startedAt": "2026-12-07T16:00:00Z",
+            "endsAt": "2026-12-07T17:00:00Z",
+            "linkUp": true,
+            "linkRttMillis": 37.1,
+            "averageLinkRttMillis": 38.4,
+            "viewers": 12,
+            "leadChanges": 3,
+            "biggestLead": {
+                "faction": "gopherz",
+                "kills": 9
+            },
             "factions": {
                 "gopherz": {
-                    "score": 120,
-                    "players": 21,
-                    "humans": 1
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 30,
+                    "deaths": 32,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 6,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
                 },
                 "crustaceanz": {
-                    "score": 95,
-                    "players": 20,
-                    "humans": 0
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 32,
+                    "deaths": 30,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 11,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
                 }
             },
-            "top": [
-                {
-                    "name": "Ada",
-                    "faction": "gopherz",
-                    "score": 31,
-                    "bot": false
+            "ace": {
+                "id": 12,
+                "tag": "Brave Gopher",
+                "faction": "gopherz",
+                "kills": 9,
+                "at": 1290.5
+            },
+            "veteran": {
+                "id": 2147483679,
+                "tag": "Calm Crab",
+                "faction": "crustaceanz",
+                "seconds": 812.25
+            },
+            "runtime": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "peakRssBytes": 52428800,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 260
                 },
-                {
-                    "name": "Ferris #3",
-                    "faction": "crustaceanz",
-                    "score": 22,
-                    "bot": true
+                "crustaceanz": {
+                    "runtime": "rust1.100.1",
+                    "peakRssBytes": 33554432,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 210
                 }
-            ]
+            },
+            "meters": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "rssBytes": 41943040,
+                    "cpuPercent": 12.5,
+                    "stepMicros": 85.25,
+                    "tasks": 64,
+                    "bytesPerSecond": 180000,
+                    "troops": 23,
+                    "viewers": 3
+                },
+                "crustaceanz": {
+                    "runtime": "rust1.100.1",
+                    "rssBytes": 18874368,
+                    "cpuPercent": 9.75,
+                    "stepMicros": 85.25,
+                    "tasks": 31,
+                    "bytesPerSecond": 180000,
+                    "troops": 23,
+                    "viewers": 3
+                }
+            }
         },
         {
-            "type": "meter",
-            "gopherz": {
-                "runtime": "go1.27.4",
-                "rssBytes": 41943040,
-                "cpuPercent": 12.5,
-                "stepMicros": 85.25,
-                "tasks": 64,
-                "bytesPerSecond": 180000,
-                "players": 23
+            "type": "battle",
+            "id": 1796659200,
+            "startedAt": "2026-12-07T16:00:00Z",
+            "endsAt": "2026-12-07T17:00:00Z",
+            "linkUp": false,
+            "averageLinkRttMillis": 38.4,
+            "viewers": 12,
+            "leadChanges": 0,
+            "biggestLead": null,
+            "factions": {
+                "gopherz": {
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 30,
+                    "deaths": 32,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 6,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
+                },
+                "crustaceanz": {
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 32,
+                    "deaths": 30,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 11,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
+                }
             },
-            "crustaceanz": {
-                "runtime": "rust1.100.1",
-                "rssBytes": 18874368,
-                "cpuPercent": 9.75,
-                "stepMicros": 61.5,
-                "tasks": 31,
-                "bytesPerSecond": 176000,
-                "players": 21
+            "ace": null,
+            "veteran": null,
+            "runtime": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "peakRssBytes": 52428800,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 260
+                },
+                "crustaceanz": {
+                    "runtime": "rust1.100.1",
+                    "peakRssBytes": 33554432,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 210
+                }
             },
-            "linkRttMillis": 44.5
-        },
-        {
-            "type": "meter",
-            "gopherz": {
-                "runtime": "go1.27.4",
-                "rssBytes": 41943040,
-                "cpuPercent": 12.5,
-                "stepMicros": 85.25,
-                "tasks": 64,
-                "bytesPerSecond": 180000,
-                "players": 23
+            "meters": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "rssBytes": 41943040,
+                    "cpuPercent": 12.5,
+                    "stepMicros": 85.25,
+                    "tasks": 64,
+                    "bytesPerSecond": 180000,
+                    "troops": 23,
+                    "viewers": 3
+                }
             }
         }
     ],
     "link": [
         {
             "type": "hello",
-            "protocol": 1,
+            "protocol": 2,
             "faction": "crustaceanz"
         },
         {
-            "type": "scores",
-            "players": [
-                {
-                    "id": 2147483651,
-                    "name": "Ferris #3",
-                    "score": 22,
-                    "bot": true
+            "type": "stats",
+            "battle": 1796659200,
+            "process": "4f1c9a2e",
+            "final": false,
+            "totals": {
+                "alive": 20,
+                "peakAlive": 34,
+                "fielded": 52,
+                "reinforcements": 12,
+                "kills": 30,
+                "deaths": 32,
+                "shots": 900,
+                "hits": 210,
+                "specials": 14,
+                "specialEffect": 6,
+                "powerUps": 5,
+                "averageLifespanSeconds": 42.5
+            },
+            "ace": {
+                "id": 12,
+                "tag": "Brave Gopher",
+                "faction": "gopherz",
+                "kills": 9,
+                "at": 1290.5
+            },
+            "veteran": null,
+            "viewers": 4,
+            "meter": {
+                "runtime": "go1.27.4",
+                "rssBytes": 41943040,
+                "cpuPercent": 12.5,
+                "stepMicros": 85.25,
+                "tasks": 64,
+                "bytesPerSecond": 180000,
+                "troops": 23,
+                "viewers": 3
+            },
+            "runtime": {
+                "runtime": "go1.27.4",
+                "peakRssBytes": 52428800,
+                "averageCpuPercent": 14.5,
+                "peakCpuPercent": 31,
+                "averageStepMicros": 310.5,
+                "peakStepMicros": 1280,
+                "peakTroops": 180,
+                "peakTasks": 260
+            },
+            "lead": {
+                "changes": 3,
+                "biggest": {
+                    "faction": "gopherz",
+                    "kills": 9
                 }
-            ]
+            }
         },
         {
-            "type": "meter",
+            "type": "stats",
+            "battle": 1796659200,
+            "process": "9b0d1e77",
+            "final": true,
+            "totals": {
+                "alive": 20,
+                "peakAlive": 34,
+                "fielded": 52,
+                "reinforcements": 12,
+                "kills": 32,
+                "deaths": 32,
+                "shots": 900,
+                "hits": 210,
+                "specials": 14,
+                "specialEffect": 6,
+                "powerUps": 5,
+                "averageLifespanSeconds": 42.5
+            },
+            "ace": null,
+            "veteran": {
+                "id": 2147483679,
+                "tag": "Calm Crab",
+                "faction": "crustaceanz",
+                "seconds": 812.25
+            },
+            "viewers": 0,
             "meter": {
                 "runtime": "rust1.100.1",
                 "rssBytes": 18874368,
                 "cpuPercent": 9.75,
-                "stepMicros": 61.5,
+                "stepMicros": 85.25,
                 "tasks": 31,
-                "bytesPerSecond": 176000,
-                "players": 21
+                "bytesPerSecond": 180000,
+                "troops": 23,
+                "viewers": 3
+            },
+            "runtime": {
+                "runtime": "rust1.100.1",
+                "peakRssBytes": 33554432,
+                "averageCpuPercent": 14.5,
+                "peakCpuPercent": 31,
+                "averageStepMicros": 310.5,
+                "peakStepMicros": 1280,
+                "peakTroops": 180,
+                "peakTasks": 210
             }
         }
     ],
     "stats": [
         {
+            "id": 1796659200,
+            "startedAt": "2026-12-07T16:00:00Z",
+            "endsAt": "2026-12-07T17:00:00Z",
             "linkUp": true,
             "linkRttMillis": 37.1,
+            "averageLinkRttMillis": 38.4,
+            "viewers": 12,
+            "leadChanges": 3,
+            "biggestLead": {
+                "faction": "gopherz",
+                "kills": 9
+            },
             "factions": {
                 "gopherz": {
-                    "score": 120,
-                    "players": 21,
-                    "humans": 1
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 30,
+                    "deaths": 32,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 6,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
                 },
                 "crustaceanz": {
-                    "score": 95,
-                    "players": 21,
-                    "humans": 0
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 32,
+                    "deaths": 30,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 11,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
+                }
+            },
+            "ace": {
+                "id": 12,
+                "tag": "Brave Gopher",
+                "faction": "gopherz",
+                "kills": 9,
+                "at": 1290.5
+            },
+            "veteran": {
+                "id": 2147483679,
+                "tag": "Calm Crab",
+                "faction": "crustaceanz",
+                "seconds": 812.25
+            },
+            "runtime": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "peakRssBytes": 52428800,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 260
+                },
+                "crustaceanz": {
+                    "runtime": "rust1.100.1",
+                    "peakRssBytes": 33554432,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 210
                 }
             },
             "meters": {
@@ -136,31 +392,82 @@
                     "stepMicros": 85.25,
                     "tasks": 64,
                     "bytesPerSecond": 180000,
-                    "players": 23
+                    "troops": 23,
+                    "viewers": 3
                 },
                 "crustaceanz": {
                     "runtime": "rust1.100.1",
                     "rssBytes": 18874368,
                     "cpuPercent": 9.75,
-                    "stepMicros": 61.5,
+                    "stepMicros": 85.25,
                     "tasks": 31,
-                    "bytesPerSecond": 176000,
-                    "players": 21
+                    "bytesPerSecond": 180000,
+                    "troops": 23,
+                    "viewers": 3
                 }
             }
         },
         {
+            "id": 1796659200,
+            "startedAt": "2026-12-07T16:00:00Z",
+            "endsAt": "2026-12-07T17:00:00Z",
             "linkUp": false,
+            "averageLinkRttMillis": 38.4,
+            "viewers": 12,
+            "leadChanges": 0,
+            "biggestLead": null,
             "factions": {
                 "gopherz": {
-                    "score": 120,
-                    "players": 20,
-                    "humans": 0
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 30,
+                    "deaths": 32,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 6,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
                 },
                 "crustaceanz": {
-                    "score": 0,
-                    "players": 0,
-                    "humans": 0
+                    "alive": 20,
+                    "peakAlive": 34,
+                    "fielded": 52,
+                    "reinforcements": 12,
+                    "kills": 32,
+                    "deaths": 30,
+                    "shots": 900,
+                    "hits": 210,
+                    "specials": 14,
+                    "specialEffect": 11,
+                    "powerUps": 5,
+                    "averageLifespanSeconds": 42.5
+                }
+            },
+            "ace": null,
+            "veteran": null,
+            "runtime": {
+                "gopherz": {
+                    "runtime": "go1.27.4",
+                    "peakRssBytes": 52428800,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 260
+                },
+                "crustaceanz": {
+                    "runtime": "rust1.100.1",
+                    "peakRssBytes": 33554432,
+                    "averageCpuPercent": 14.5,
+                    "peakCpuPercent": 31,
+                    "averageStepMicros": 310.5,
+                    "peakStepMicros": 1280,
+                    "peakTroops": 180,
+                    "peakTasks": 210
                 }
             },
             "meters": {
@@ -171,8 +478,34 @@
                     "stepMicros": 85.25,
                     "tasks": 64,
                     "bytesPerSecond": 180000,
-                    "players": 23
+                    "troops": 23,
+                    "viewers": 3
                 }
+            }
+        }
+    ],
+    "troops": [
+        {
+            "status": 201,
+            "body": {
+                "id": 2147483693,
+                "tag": "Brave Pincer",
+                "faction": "crustaceanz",
+                "x": 7700.5,
+                "y": 2410
+            }
+        },
+        {
+            "status": 429,
+            "body": {
+                "message": "one troop a second, try again shortly",
+                "retryAfterMillis": 400
+            }
+        },
+        {
+            "status": 409,
+            "body": {
+                "message": "Crustaceanz is at its cap of 200 troops"
             }
         }
     ]

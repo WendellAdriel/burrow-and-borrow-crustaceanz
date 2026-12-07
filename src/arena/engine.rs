@@ -1,26 +1,21 @@
-//! The Crustaceanz side of the arena: this server simulates every Crustacean, human or bot.
+//! The Crustaceanz side of the war: this server simulates every Crustacean troop.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::time::Instant;
 
-use super::fighter::{Fighter, bot_name};
+use super::battle::{Clock, Running};
+use super::fighter::Fighter;
 use super::geometry::segment_circle;
-use super::messages::{Meters, Stats};
 use super::peer::Peer;
-use super::{
-    Bullet, CRUSTACEAN_BIT, Event, FLAG_HUMAN, FRAME_LINK_UP, Faction, FactionScore, FactionScores, Frame, Leader, Map,
-    Meter, Player, PowerUp, PowerUpKind, ServerMessage,
-};
+use super::{CRUSTACEAN_BIT, Event, LinkStats, Map, Meter, PowerUpKind, Totals, Troop};
 
-// Game rules for v1, shared with the Gopherz server.
+// War rules, shared with the Gopherz server.
 pub const TICK_RATE: u32 = 20;
 
-pub(super) const PLAYER_RADIUS: f64 = 20.0;
-const PLAYER_SPEED: f64 = 260.0;
+pub(super) const TROOP_RADIUS: f64 = 20.0;
+const TROOP_SPEED: f64 = 260.0;
 pub(super) const MAX_HP: u8 = 100;
-const RESPAWN_DELAY: f64 = 3.0;
 pub(super) const SPAWN_PROTECTION: f64 = 2.0;
 
 const BULLET_SPEED: f64 = 900.0;
@@ -29,9 +24,6 @@ pub(super) const BULLET_DAMAGE: u8 = 20;
 const FIRE_INTERVAL: f64 = 0.25;
 const RAPID_INTERVAL: f64 = 0.125;
 
-pub(super) const HIT_POINTS: u32 = 1;
-pub(super) const KILL_POINTS: u32 = 10;
-
 const SPECIAL_COOLDOWN: f64 = 15.0;
 pub(super) const SHIELD_TIME: f64 = 2.0;
 
@@ -39,8 +31,6 @@ pub(super) const POWER_UP_RADIUS: f64 = 15.0;
 const POWER_UP_EFFECT: f64 = 8.0;
 pub(super) const POWER_UP_RESPAWN: f64 = 20.0;
 const SPEED_BOOST: f64 = 1.4;
-
-const TOP_SCORES: usize = 10;
 
 /// Caps one step after a stall at one tick's worth, so nobody moves farther than the thinnest wall
 /// (60 units) in a step, even with Speed.
@@ -58,6 +48,11 @@ pub(super) fn reached(now: f64, deadline: f64) -> bool {
     now >= deadline - TIME_SLACK
 }
 
+/// Returned by `reinforce` when Crustaceanz already has its maximum of troops alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the side is full")]
+pub struct Full;
+
 #[derive(Debug, Clone)]
 pub(super) struct Shot {
     /// Unique per server; a Crustacean's bullet carries the Crustacean bit, like its shooter.
@@ -68,6 +63,8 @@ pub(super) struct Shot {
     pub(super) y: f64,
     pub(super) angle: f64,
     pub(super) traveled: f64,
+    /// The shielded Crustaceanz this Gopher bullet already passed, so each block counts once.
+    pub(super) blocked: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -89,6 +86,7 @@ impl Bullets {
             y,
             angle,
             traveled: 0.0,
+            blocked: Vec::new(),
         });
 
         id
@@ -106,23 +104,37 @@ pub(super) struct Spot {
     pub(super) respawn_at: f64,
 }
 
-/// The simulation. It has no clock or tasks of its own: the arena steps it and reads it.
+/// How many troops Crustaceanz fields.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Sides {
+    /// The troops always kept alive.
+    pub(super) base: usize,
+    /// The cap on troops alive at once; viewers add reinforcements up to it.
+    pub(super) max: usize,
+}
+
+/// The simulation. It has no tasks of its own: the game steps it and reads it.
 #[derive(Debug)]
 pub(super) struct World {
     pub(super) map: Map,
-    bots_per_side: usize,
+    sides: Sides,
+    pub(super) clock: Clock,
+    /// Names this run of the server, so the peer can tell a restart.
+    pub(super) process: String,
     pub(super) now: f64,
     pub(super) tick: u32,
     pub(super) stepped_at: Option<Instant>,
-    pub(super) players: HashMap<u32, Fighter>,
+    pub(super) troops: HashMap<u32, Fighter>,
     pub(super) bullets: Bullets,
     pub(super) power_ups: Vec<Spot>,
     pub(super) peer: Peer,
+    pub(super) battle: Running,
+    pub(super) viewers: usize,
     next_id: u32,
 }
 
 impl World {
-    pub(super) fn new(map: Map, bots_per_side: usize) -> Self {
+    pub(super) fn new(map: Map, sides: Sides, clock: Clock) -> Self {
         let (power_ups, peer_power_ups) = map
             .power_ups
             .iter()
@@ -135,48 +147,55 @@ impl World {
                 respawn_at: 0.0,
             })
             .partition(|spot| spot.id % 2 == 1);
+        let battle = Running::new(clock.hour());
 
         Self {
             map,
-            bots_per_side,
+            sides,
+            clock,
+            process: format!("{:x}", fastrand::u64(..)),
             now: 0.0,
             tick: 0,
             stepped_at: None,
-            players: HashMap::new(),
+            troops: HashMap::new(),
             bullets: Bullets::default(),
             power_ups,
             peer: Peer::new(peer_power_ups),
+            battle,
+            viewers: 0,
             next_id: 0,
         }
     }
 
-    /// Adds a human Crustacean, with a name already cleaned, at the faction's spawn zone and returns its ID.
-    pub(super) fn join(&mut self, name: String) -> u32 {
-        self.add(name, false)
-    }
-
-    pub(super) fn leave(&mut self, id: u32) {
-        self.players.remove(&id);
-    }
-
-    /// Runs one step of the simulation and returns the bots it added, which need a task each.
+    /// Runs one step of the simulation and returns the troops it added, which need a task each.
     pub(super) fn advance(&mut self, dt: f64) -> Vec<u32> {
         let dt = dt.min(MAX_STEP);
         self.tick = self.tick.wrapping_add(1);
         self.now += dt;
+        self.bury();
         let spawned = self.populate();
 
         let mut events = Vec::new();
         let Self {
             map,
             now,
-            players,
+            troops,
             bullets,
             power_ups,
+            battle,
             ..
         } = self;
-        for fighter in players.values_mut() {
-            update(fighter, map, *now, dt, bullets, power_ups, &mut events);
+        for troop in troops.values_mut() {
+            update(
+                troop,
+                map,
+                *now,
+                dt,
+                bullets,
+                power_ups,
+                &mut battle.totals,
+                &mut events,
+            );
         }
         for event in events {
             self.emit(event);
@@ -198,192 +217,87 @@ impl World {
         spawned
     }
 
-    pub(super) fn count(&self, bots: bool) -> usize {
-        self.players.values().filter(|fighter| fighter.bot == bots).count()
+    pub(super) fn alive(&self) -> usize {
+        self.troops.values().filter(|troop| troop.alive).count()
     }
 
-    /// What player `id` sees: itself first, then everyone else and every bullet nearest first.
-    pub(super) fn view(&self, id: u32) -> Option<Frame<&str>> {
-        let me = self.players.get(&id)?;
-        let distance = |x: f64, y: f64| (x - me.x).hypot(y - me.y);
-
-        let mut players = Vec::with_capacity(self.players.len());
-        players.push(me.record(self.now));
-        players.extend(
-            self.players
-                .values()
-                .filter(|other| other.id != id && other.alive)
-                .map(|other| other.record(self.now)),
-        );
-        players.extend(
-            self.peer
-                .players
-                .values()
-                .filter(|mirror| mirror.hp > 0)
-                .map(|mirror| Player {
-                    id: mirror.id,
-                    x: mirror.x,
-                    y: mirror.y,
-                    angle: mirror.angle,
-                    hp: mirror.hp,
-                    flags: mirror.flags,
-                    name: mirror.name.as_str(),
-                }),
-        );
-        players[1..].sort_by(|a, b| distance(a.x, a.y).total_cmp(&distance(b.x, b.y)));
-
-        let mut bullets: Vec<Bullet> = self
-            .bullets
-            .list
-            .iter()
-            .map(|shot| Bullet {
-                x: shot.x,
-                y: shot.y,
-                angle: shot.angle,
-                faction: shot.faction,
-            })
-            .collect();
-        bullets.sort_by(|a, b| distance(a.x, a.y).total_cmp(&distance(b.x, b.y)));
-
-        let power_ups = self
-            .power_ups
-            .iter()
-            .chain(&self.peer.power_ups)
-            .filter(|spot| spot.waiting)
-            .map(|spot| PowerUp {
-                id: spot.id,
-                kind: power_up_wire(spot.kind),
-                x: spot.x,
-                y: spot.y,
-            })
-            .collect();
-
-        Some(Frame {
-            tick: self.tick,
-            flags: if self.linked() { FRAME_LINK_UP } else { 0 },
-            special: Fighter::tenths(self.now, me.special_ready_at),
-            respawn: if me.alive {
-                0
-            } else {
-                Fighter::tenths(self.now, me.respawn_at).max(1)
-            },
-            score: me.score,
-            players,
-            bullets,
-            power_ups,
-        })
-    }
-
-    /// Counts both factions and ranks the top scorers across the arena, filling in the meter's
-    /// headcount. Returns the scores for players and the stats for `GET /stats`.
-    pub(super) fn scores(&self, meter: &mut Meter) -> (ServerMessage, Stats) {
-        let mut ours = FactionScore {
-            score: 0,
-            players: 0,
-            humans: 0,
-        };
-        let mut top = Vec::with_capacity(self.players.len() + self.peer.scores.len());
-        for fighter in self.players.values() {
-            ours.score += fighter.score;
-            ours.players += 1;
-            ours.humans += u32::from(!fighter.bot);
-            top.push((
-                fighter.id,
-                Leader {
-                    name: self.name_of(fighter.id),
-                    faction: Faction::Crustaceanz,
-                    score: fighter.score,
-                    bot: fighter.bot,
-                },
-            ));
+    /// Adds a viewer's troop to Crustaceanz, unless the side is at its cap. Returns its record; the
+    /// troop needs a task.
+    pub(super) fn reinforce(&mut self) -> Result<Troop, Full> {
+        if self.alive() >= self.sides.max {
+            return Err(Full);
         }
-        meter.players = ours.players;
+        let id = self.add(true);
 
-        let mut theirs = FactionScore {
-            score: 0,
-            players: 0,
-            humans: 0,
-        };
-        for player in &self.peer.scores {
-            theirs.score += player.score;
-            theirs.players += 1;
-            theirs.humans += u32::from(!player.bot);
-            top.push((
-                player.id,
-                Leader {
-                    name: player.name.clone(),
-                    faction: Faction::Gopherz,
-                    score: player.score,
-                    bot: player.bot,
-                },
-            ));
-        }
-
-        top.sort_by_key(|(id, leader)| (Reverse(leader.score), *id));
-        let factions = FactionScores {
-            gopherz: theirs,
-            crustaceanz: ours,
-        };
-        let stats = Stats {
-            link_up: self.linked(),
-            link_rtt_millis: self.peer.rtt_millis.filter(|_| self.linked()),
-            factions: factions.clone(),
-            meters: Meters {
-                gopherz: self.peer.meter.clone(),
-                crustaceanz: Some(meter.clone()),
-            },
-        };
-        let scores = ServerMessage::Scores {
-            factions,
-            top: top.into_iter().take(TOP_SCORES).map(|(_, leader)| leader).collect(),
-        };
-
-        (scores, stats)
+        Ok(self.troops[&id].record(self.now))
     }
 
-    /// Keeps Crustaceanz at `max(bots_per_side, humans on either side)`: bots join while humans are
-    /// few, leave as humans arrive, and match a crowded other side.
+    /// Starts the next battle once the clock reaches its hour, with no troops: the next step fields
+    /// fresh ones, and dropping the old troops ends their tasks. Returns our final stats for the
+    /// battle that ended, when the link is up to hear them.
+    pub(super) fn next_battle(&mut self, meter: Meter) -> Option<LinkStats> {
+        let next = self.clock.hour();
+        if next == self.battle.id {
+            return None;
+        }
+        let stats = self.linked().then(|| {
+            self.check_veterans();
+            self.link_stats(true, meter)
+        });
+
+        self.troops.clear();
+        self.bullets.list.clear();
+        self.battle = Running::new(next);
+        self.peer.stats = None;
+
+        stats
+    }
+
+    /// Removes the troops that died in the previous step; the link tick listed them dead once.
+    fn bury(&mut self) {
+        self.troops.retain(|_, troop| troop.alive);
+    }
+
+    /// Tops Crustaceanz up to its base troops. The dead never come back, but new troops replace
+    /// them while the side is short.
     fn populate(&mut self) -> Vec<u32> {
-        let humans = self.count(false);
-        let want = self.bots_per_side.max(humans).max(self.remote_humans()) - humans;
-        let bots = self.count(true);
-
-        if bots > want {
-            let extra: Vec<u32> = self
-                .players
-                .values()
-                .filter(|fighter| fighter.bot)
-                .map(|fighter| fighter.id)
-                .take(bots - want)
-                .collect();
-            for id in extra {
-                self.players.remove(&id);
-            }
-            return Vec::new();
-        }
-
-        (bots..want).map(|_| self.add(String::new(), true)).collect()
+        let alive = self.alive();
+        (alive..self.sides.base).map(|_| self.add(false)).collect()
     }
 
-    fn add(&mut self, name: String, bot: bool) -> u32 {
+    /// Puts a new troop in the Crustaceanz spawn zone with spawn protection.
+    pub(super) fn add(&mut self, reinforcement: bool) -> u32 {
         self.next_id += 1;
         let id = self.next_id | CRUSTACEAN_BIT;
-        let mut fighter = Fighter::new(id, name, bot);
-        respawn(&mut fighter, &self.map, self.now);
-        self.players.insert(id, fighter);
+        let mut troop = Fighter::new(id, reinforcement);
+        let zone = &self.map.spawns.crustaceanz;
+        troop.x = zone.x + TROOP_RADIUS + fastrand::f64() * (zone.w - 2.0 * TROOP_RADIUS);
+        troop.y = zone.y + TROOP_RADIUS + fastrand::f64() * (zone.h - 2.0 * TROOP_RADIUS);
+        troop.angle = fastrand::f64() * TAU;
+        troop.hp = MAX_HP;
+        troop.alive = true;
+        troop.born_at = self.now;
+        troop.protected_until = self.now + SPAWN_PROTECTION;
+        troop.next_fire_at = self.now;
+        self.battle.fielded(&troop);
+        self.troops.insert(id, troop);
+        let alive = u32::try_from(self.alive()).unwrap_or(u32::MAX);
+        self.battle.totals.peak_alive = self.battle.totals.peak_alive.max(alive);
+
         id
     }
 
     /// Flies every bullet one step. A bullet stops at the first obstacle, at the arena's edge, or
     /// at its range, and this server decides hits on its own Crustaceanz only.
     fn move_bullets(&mut self, dt: f64) {
+        let grid = self.grid();
         let mut shots = std::mem::take(&mut self.bullets.list);
         shots.retain_mut(|shot| {
             let step = (BULLET_SPEED * dt).min(BULLET_RANGE - shot.traveled);
             let (dx, dy) = (shot.angle.cos() * step, shot.angle.sin() * step);
             let stop = self.map.trace(shot.x, shot.y, dx, dy);
 
-            if let Some(victim) = self.target(shot, dx, dy, stop) {
+            if let Some(victim) = self.target(&grid, shot, dx, dy, stop) {
                 self.hit(shot, victim);
                 return false;
             }
@@ -399,181 +313,194 @@ impl World {
         self.bullets.list = shots;
     }
 
-    /// The first fighter of the other faction the bullet's path touches before `stop`. Shielded and
-    /// protected fighters let bullets pass.
-    fn target(&self, shot: &Shot, dx: f64, dy: f64, stop: f64) -> Option<u32> {
+    /// Sorts the living Crustaceanz into the map's grid squares, so each Gopher bullet only checks
+    /// the troops around it.
+    fn grid(&self) -> Vec<Vec<u32>> {
+        let mut grid = vec![Vec::new(); self.map.cells.len()];
+        for troop in self.troops.values().filter(|troop| troop.alive) {
+            self.map
+                .each_cell(troop.x, troop.y, troop.x, troop.y, |cell| grid[cell].push(troop.id));
+        }
+
+        grid
+    }
+
+    /// The first Crustacean a Gopher bullet's path touches before `stop`. Spawn-protected troops let
+    /// bullets pass, and shielded ones block them: each shielded troop the bullet reaches first
+    /// counts once as a Borrow Checker block.
+    fn target(&mut self, grid: &[Vec<u32>], shot: &mut Shot, dx: f64, dy: f64, stop: f64) -> Option<u32> {
+        if shot.faction == 1 {
+            return None;
+        }
+
         let mut stop = stop.min(1.0);
         let mut victim = None;
-        for fighter in self.players.values() {
-            if !fighter.alive || faction_of(fighter.id) == shot.faction || fighter.untouchable(self.now) {
-                continue;
+        let mut shielded = Vec::new();
+        let left = shot.x.min(shot.x + dx) - TROOP_RADIUS;
+        let right = shot.x.max(shot.x + dx) + TROOP_RADIUS;
+        let top = shot.y.min(shot.y + dy) - TROOP_RADIUS;
+        let bottom = shot.y.max(shot.y + dy) + TROOP_RADIUS;
+        self.map.each_cell(left, top, right, bottom, |cell| {
+            for id in &grid[cell] {
+                let troop = &self.troops[id];
+                if !troop.alive || active(self.now, troop.protected_until) {
+                    continue;
+                }
+                let t = segment_circle(shot.x, shot.y, dx, dy, troop.x, troop.y, TROOP_RADIUS);
+                if t > stop {
+                    continue;
+                }
+                if active(self.now, troop.shield_until) {
+                    shielded.push((troop.id, t));
+                } else {
+                    (victim, stop) = (Some(troop.id), t);
+                }
             }
-            let t = segment_circle(shot.x, shot.y, dx, dy, fighter.x, fighter.y, PLAYER_RADIUS);
-            if t <= stop {
-                (victim, stop) = (Some(fighter.id), t);
+        });
+
+        for (id, t) in shielded {
+            if t <= stop && !shot.blocked.contains(&id) {
+                shot.blocked.push(id);
+                self.battle.totals.special_effect += 1;
             }
         }
 
         victim
     }
 
-    /// Damages one of our Crustaceanz and tells the shooter's server, which awards the points.
+    /// Damages one of our Crustaceanz and tells the shooter's server, which counts the hit and the
+    /// kill.
     fn hit(&mut self, shot: &Shot, victim: u32) {
-        let killer = self.name_of(shot.shooter);
-        let now = self.now;
-        let Some(fighter) = self.players.get_mut(&victim) else {
+        let Some(troop) = self.troops.get_mut(&victim) else {
             return;
         };
-        fighter.hp = fighter.hp.saturating_sub(BULLET_DAMAGE);
-        let killed = fighter.hp == 0;
-        if killed {
-            fighter.alive = false;
-            fighter.respawn_at = now + RESPAWN_DELAY;
-            fighter.killer = killer;
-            fighter.killer_faction = faction_name(shot.faction);
-        }
-
+        troop.hp = troop.hp.saturating_sub(BULLET_DAMAGE);
+        let killed = troop.hp == 0;
         self.emit(Event::Hit {
             bullet_id: shot.id,
             shooter_id: shot.shooter,
             victim_id: victim,
         });
-        if killed {
-            self.emit(Event::Kill {
-                shooter_id: shot.shooter,
-                victim_id: victim,
-            });
+        if !killed {
+            return;
         }
-    }
 
-    /// Names a fighter for death notices and scores.
-    pub(super) fn name_of(&self, id: u32) -> String {
-        match (self.players.get(&id), self.peer.players.get(&id)) {
-            (Some(fighter), _) if !fighter.bot => fighter.name.clone(),
-            (_, Some(mirror)) if mirror.flags & FLAG_HUMAN != 0 => mirror.name.clone(),
-            _ => bot_name(id),
+        self.died(victim);
+        if let Some(troop) = self.troops.get_mut(&victim) {
+            troop.alive = false;
         }
+        self.emit(Event::Kill {
+            bullet_id: shot.id,
+            shooter_id: shot.shooter,
+            victim_id: victim,
+        });
     }
 }
 
-/// Respawns, moves, and arms one Crustacean, collecting the events the peer needs.
+/// Moves and arms one living Crustacean, counting its shots and specials and collecting the events
+/// the peer needs.
+#[allow(clippy::too_many_arguments)]
 fn update(
-    fighter: &mut Fighter,
+    troop: &mut Fighter,
     map: &Map,
     now: f64,
     dt: f64,
     bullets: &mut Bullets,
     power_ups: &mut [Spot],
+    totals: &mut Totals,
     events: &mut Vec<Event>,
 ) {
-    if !fighter.alive {
-        if reached(now, fighter.respawn_at) {
-            respawn(fighter, map, now);
-        }
+    if !troop.alive {
         return;
     }
 
-    let input = fighter.controls.get();
+    let input = troop.controls.get();
     if input.move_power > 0 {
-        let mut speed = PLAYER_SPEED * f64::from(input.move_power) / 255.0;
-        if active(now, fighter.speed_until) {
+        let mut speed = TROOP_SPEED * f64::from(input.move_power) / 255.0;
+        if active(now, troop.speed_until) {
             speed *= SPEED_BOOST;
         }
         let (dx, dy) = (input.move_angle.cos() * speed * dt, input.move_angle.sin() * speed * dt);
-        (fighter.x, fighter.y) = map.push(fighter.x + dx, fighter.y + dy, PLAYER_RADIUS);
+        (troop.x, troop.y) = map.push(troop.x + dx, troop.y + dy, TROOP_RADIUS);
     }
-    fighter.angle = input.aim_angle;
+    troop.angle = input.aim_angle;
 
-    if !fighter.bot {
-        pick_up(fighter, now, power_ups, events);
-    }
-    fire(fighter, now, input.fire, bullets, events);
-    if input.special && reached(now, fighter.special_ready_at) {
-        fighter.special_ready_at = now + SPECIAL_COOLDOWN;
-        fighter.shield_until = now + SHIELD_TIME;
-        events.push(Event::Special { player_id: fighter.id });
+    pick_up(troop, now, power_ups, totals, events);
+    fire(troop, now, input.fire, bullets, totals, events);
+    if input.special && reached(now, troop.special_ready_at) {
+        troop.special_ready_at = now + SPECIAL_COOLDOWN;
+        troop.shield_until = now + SHIELD_TIME;
+        totals.specials += 1;
+        events.push(Event::Special { troop_id: troop.id });
     }
 }
 
 /// Shoots while the trigger is held. Holding it keeps the schedule, so Rapid Fire averages one shot
 /// per 125 ms even though ticks come every 50 ms.
-fn fire(fighter: &mut Fighter, now: f64, held: bool, bullets: &mut Bullets, events: &mut Vec<Event>) {
-    let was_firing = std::mem::replace(&mut fighter.was_firing, held);
-    if !held || !reached(now, fighter.next_fire_at) {
+fn fire(
+    troop: &mut Fighter,
+    now: f64,
+    held: bool,
+    bullets: &mut Bullets,
+    totals: &mut Totals,
+    events: &mut Vec<Event>,
+) {
+    let was_firing = std::mem::replace(&mut troop.was_firing, held);
+    if !held || !reached(now, troop.next_fire_at) {
         return;
     }
 
-    let interval = if active(now, fighter.rapid_until) {
+    let interval = if active(now, troop.rapid_until) {
         RAPID_INTERVAL
     } else {
         FIRE_INTERVAL
     };
-    let base = if was_firing { fighter.next_fire_at } else { now };
-    fighter.next_fire_at = base + interval;
+    let base = if was_firing { troop.next_fire_at } else { now };
+    troop.next_fire_at = base + interval;
     let (x, y) = (
-        fighter.x + fighter.angle.cos() * PLAYER_RADIUS,
-        fighter.y + fighter.angle.sin() * PLAYER_RADIUS,
+        troop.x + troop.angle.cos() * TROOP_RADIUS,
+        troop.y + troop.angle.sin() * TROOP_RADIUS,
     );
-    let bullet_id = bullets.spawn(fighter.id, x, y, fighter.angle);
+    let bullet_id = bullets.spawn(troop.id, x, y, troop.angle);
+    totals.shots += 1;
     events.push(Event::Bullet {
         bullet_id,
-        shooter_id: fighter.id,
+        shooter_id: troop.id,
         x,
         y,
-        angle: fighter.angle,
+        angle: troop.angle,
     });
 }
 
-fn pick_up(fighter: &mut Fighter, now: f64, power_ups: &mut [Spot], events: &mut Vec<Event>) {
+fn pick_up(troop: &mut Fighter, now: f64, power_ups: &mut [Spot], totals: &mut Totals, events: &mut Vec<Event>) {
     for spot in power_ups {
-        if !spot.waiting || (fighter.x - spot.x).hypot(fighter.y - spot.y) > PLAYER_RADIUS + POWER_UP_RADIUS {
+        if !spot.waiting || (troop.x - spot.x).hypot(troop.y - spot.y) > TROOP_RADIUS + POWER_UP_RADIUS {
             continue;
         }
         spot.waiting = false;
         spot.respawn_at = now + POWER_UP_RESPAWN;
-        apply(fighter, spot.kind, now);
+        apply(troop, spot.kind, now, totals);
         events.push(Event::Pickup {
             power_up_id: spot.id,
-            player_id: fighter.id,
+            troop_id: troop.id,
         });
     }
 }
 
-/// Starts a power-up's effect on `fighter`.
-pub(super) fn apply(fighter: &mut Fighter, kind: PowerUpKind, now: f64) {
+/// Starts a power-up's effect on the troop.
+pub(super) fn apply(troop: &mut Fighter, kind: PowerUpKind, now: f64, totals: &mut Totals) {
+    totals.power_ups += 1;
     match kind {
-        PowerUpKind::Speed => fighter.speed_until = now + POWER_UP_EFFECT,
-        PowerUpKind::Rapid => fighter.rapid_until = now + POWER_UP_EFFECT,
+        PowerUpKind::Speed => troop.speed_until = now + POWER_UP_EFFECT,
+        PowerUpKind::Rapid => troop.rapid_until = now + POWER_UP_EFFECT,
     }
-}
-
-/// Puts a Crustacean back in the spawn zone with full health and spawn protection.
-fn respawn(fighter: &mut Fighter, map: &Map, now: f64) {
-    let zone = &map.spawns.crustaceanz;
-    fighter.x = zone.x + PLAYER_RADIUS + fastrand::f64() * (zone.w - 2.0 * PLAYER_RADIUS);
-    fighter.y = zone.y + PLAYER_RADIUS + fastrand::f64() * (zone.h - 2.0 * PLAYER_RADIUS);
-    fighter.angle = fastrand::f64() * TAU;
-    fighter.hp = MAX_HP;
-    fighter.alive = true;
-    fighter.protected_until = now + SPAWN_PROTECTION;
-    // A trigger held through death must not replay the shots missed while dead.
-    fighter.was_firing = false;
-    fighter.next_fire_at = now;
 }
 
 pub(super) fn faction_of(id: u32) -> u8 {
     u8::from(id & CRUSTACEAN_BIT != 0)
 }
 
-fn faction_name(faction: u8) -> Faction {
-    if faction == 1 {
-        Faction::Crustaceanz
-    } else {
-        Faction::Gopherz
-    }
-}
-
-fn power_up_wire(kind: PowerUpKind) -> u8 {
+pub(super) fn power_up_wire(kind: PowerUpKind) -> u8 {
     match kind {
         PowerUpKind::Speed => 1,
         PowerUpKind::Rapid => 2,

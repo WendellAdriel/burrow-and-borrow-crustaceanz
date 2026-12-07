@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use super::frame::{DecodeError, Player, Reader, put_angle, put_count_u16, put_player, put_position};
+use super::frame::{DecodeError, Reader, Troop, put_angle, put_count_u16, put_position, put_troop};
 
 const LINK_TICK_KIND: u8 = 16;
-const MAX_LINK_PLAYERS: usize = 128;
-pub(super) const MAX_LINK_EVENTS: usize = 1024;
+const MAX_LINK_TROOPS: usize = 1024;
+pub(super) const MAX_LINK_EVENTS: usize = 4096;
 
 /// One link event. See `protocol/PROTOCOL.md` for which server sends each one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,15 +18,15 @@ pub enum Event {
         angle: f64,
     },
     Special {
-        player_id: u32,
+        troop_id: u32,
     },
     Claim {
         power_up_id: u8,
-        player_id: u32,
+        troop_id: u32,
     },
     Pickup {
         power_up_id: u8,
-        player_id: u32,
+        troop_id: u32,
     },
     Spawn {
         power_up_id: u8,
@@ -37,6 +37,7 @@ pub enum Event {
         victim_id: u32,
     },
     Kill {
+        bullet_id: u32,
         shooter_id: u32,
         victim_id: u32,
     },
@@ -56,25 +57,24 @@ impl Event {
     }
 }
 
-/// What one server tells the other each tick: its own faction's players and events. The engine
-/// encodes ticks with borrowed names, like frames.
+/// What one server tells the other each tick: its own faction's troops and events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LinkTick<N = String> {
+pub struct LinkTick {
     pub tick: u32,
-    pub players: Vec<Player<N>>,
+    pub troops: Vec<Troop>,
     pub events: Vec<Event>,
 }
 
-/// Appends `tick` to `buf`, dropping players and events over the caps.
-pub fn encode_link_tick<N: AsRef<str>>(buf: &mut Vec<u8>, tick: &LinkTick<N>) {
-    let players = &tick.players[..tick.players.len().min(MAX_LINK_PLAYERS)];
+/// Appends `tick` to `buf`, dropping troops and events over the caps.
+pub fn encode_link_tick(buf: &mut Vec<u8>, tick: &LinkTick) {
+    let troops = &tick.troops[..tick.troops.len().min(MAX_LINK_TROOPS)];
     let events = &tick.events[..tick.events.len().min(MAX_LINK_EVENTS)];
 
     buf.push(LINK_TICK_KIND);
     buf.extend_from_slice(&tick.tick.to_le_bytes());
-    put_count_u16(buf, players.len());
-    for player in players {
-        put_player(buf, player);
+    put_count_u16(buf, troops.len());
+    for troop in troops {
+        put_troop(buf, troop);
     }
     put_count_u16(buf, events.len());
     for event in events {
@@ -92,8 +92,8 @@ pub fn decode_link_tick(data: &[u8]) -> Result<LinkTick, DecodeError> {
     reader.kind(LINK_TICK_KIND)?;
     let tick = reader.u32()?;
 
-    let player_count = capped(reader.u16()?, "players", MAX_LINK_PLAYERS)?;
-    let players = (0..player_count).map(|_| reader.player()).collect::<Result<_, _>>()?;
+    let troop_count = capped(reader.u16()?, "troops", MAX_LINK_TROOPS)?;
+    let troops = (0..troop_count).map(|_| reader.troop()).collect::<Result<_, _>>()?;
 
     let event_count = capped(reader.u16()?, "events", MAX_LINK_EVENTS)?;
     let events = (0..event_count)
@@ -102,7 +102,7 @@ pub fn decode_link_tick(data: &[u8]) -> Result<LinkTick, DecodeError> {
 
     reader.finish()?;
 
-    Ok(LinkTick { tick, players, events })
+    Ok(LinkTick { tick, troops, events })
 }
 
 fn capped(count: u16, what: &'static str, cap: usize) -> Result<usize, DecodeError> {
@@ -130,13 +130,18 @@ fn put_event(buf: &mut Vec<u8>, event: &Event) {
             put_position(buf, y);
             put_angle(buf, angle);
         }
-        Event::Special { player_id } => buf.extend_from_slice(&player_id.to_le_bytes()),
-        Event::Claim { power_up_id, player_id } | Event::Pickup { power_up_id, player_id } => {
+        Event::Special { troop_id } => buf.extend_from_slice(&troop_id.to_le_bytes()),
+        Event::Claim { power_up_id, troop_id } | Event::Pickup { power_up_id, troop_id } => {
             buf.push(power_up_id);
-            buf.extend_from_slice(&player_id.to_le_bytes());
+            buf.extend_from_slice(&troop_id.to_le_bytes());
         }
         Event::Spawn { power_up_id } => buf.push(power_up_id),
         Event::Hit {
+            bullet_id,
+            shooter_id,
+            victim_id,
+        }
+        | Event::Kill {
             bullet_id,
             shooter_id,
             victim_id,
@@ -144,10 +149,6 @@ fn put_event(buf: &mut Vec<u8>, event: &Event) {
             for id in [bullet_id, shooter_id, victim_id] {
                 buf.extend_from_slice(&id.to_le_bytes());
             }
-        }
-        Event::Kill { shooter_id, victim_id } => {
-            buf.extend_from_slice(&shooter_id.to_le_bytes());
-            buf.extend_from_slice(&victim_id.to_le_bytes());
         }
     }
 }
@@ -162,15 +163,15 @@ fn read_event(reader: &mut Reader<'_>) -> Result<Event, DecodeError> {
             angle: reader.angle()?,
         },
         2 => Event::Special {
-            player_id: reader.u32()?,
+            troop_id: reader.u32()?,
         },
         3 => Event::Claim {
             power_up_id: reader.u8()?,
-            player_id: reader.u32()?,
+            troop_id: reader.u32()?,
         },
         4 => Event::Pickup {
             power_up_id: reader.u8()?,
-            player_id: reader.u32()?,
+            troop_id: reader.u32()?,
         },
         5 => Event::Spawn {
             power_up_id: reader.u8()?,
@@ -181,6 +182,7 @@ fn read_event(reader: &mut Reader<'_>) -> Result<Event, DecodeError> {
             victim_id: reader.u32()?,
         },
         7 => Event::Kill {
+            bullet_id: reader.u32()?,
             shooter_id: reader.u32()?,
             victim_id: reader.u32()?,
         },

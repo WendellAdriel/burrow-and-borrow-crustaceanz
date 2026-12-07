@@ -133,7 +133,6 @@ dependencies = [
  "laravel-rust",
  "libc",
  "mimalloc",
- "regex",
  "serde",
  "serde_json",
  "subtle",

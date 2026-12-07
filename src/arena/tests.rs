@@ -1,31 +1,61 @@
-//! Engine tests. Expected numbers come from the v1 rules: radius 20, speed 260/s, bullets 900/s for
-//! 900 units, 20 damage, a shot every 250 ms (125 ms with Rapid Fire), and a 15 s special cooldown.
+//! Engine tests. Expected numbers come from the war rules: radius 20, speed 260/s, bullets 900/s for
+//! 900 units, 20 damage, a shot every 250 ms (125 ms with Rapid Fire), a 15 s special cooldown, a
+//! 2 s shield, and no respawns. Spots come from protocol/map.json, the same ones the Gopherz tests
+//! use: the lane along y 200 from x 500 to 1600 is clear, and the log at x 1802, y 3857 has open
+//! ground to its left.
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
-use super::engine::{BULLET_DAMAGE, MAX_HP, SHIELD_TIME, SPAWN_PROTECTION, TICK_RATE, World};
-use super::fighter::{Fighter, bot_name, clean_name};
-use super::{CRUSTACEAN_BIT, Event, FLAG_HUMAN, FLAG_PROTECTED, FLAG_SHIELD, Input, Map, PowerUpKind};
+use super::battle::Clock;
+use super::engine::{MAX_HP, SHIELD_TIME, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
+use super::fighter::Input;
+use super::game::Budget;
+use super::view::View;
+use super::{
+    Ace, CRUSTACEAN_BIT, Event, FLAG_PROTECTED, FLAG_REINFORCEMENT, FLAG_SHIELD, Faction, LeadCount, LinkStats,
+    LinkTick, Map, Meter, Runtime, Totals, Troop, Veteran,
+};
 
+/// A Gopher: its ID has no Crustacean bit.
 const ENEMY: u32 = 7;
+const LANE: (f64, f64) = (500.0, 200.0);
+/// 160 units left of the log at x 1802; a troop against it stops at x 1782.
+const WALL_START: (f64, f64) = (1642.0, 3887.0);
+/// 2026-12-07 16:30 UTC, half an hour into a battle.
+const HALF_PAST: f64 = 1_796_661_000.0;
 
-fn world(bots: usize) -> World {
-    World::new(Map::load().unwrap(), bots)
+type Hand = Arc<Mutex<f64>>;
+
+fn world(base: usize) -> World {
+    world_at(base, HALF_PAST).0
 }
 
-fn join(world: &mut World, x: f64, y: f64) -> u32 {
-    let id = world.join("Ferris".to_owned());
-    let fighter = world.players.get_mut(&id).unwrap();
-    (fighter.x, fighter.y) = (x, y);
+/// A world whose wall clock the test moves by hand.
+fn world_at(base: usize, at: f64) -> (World, Hand) {
+    let hand = Arc::new(Mutex::new(at));
+    let read = Arc::clone(&hand);
+    let clock = Clock::new(move || *read.lock().unwrap_or_else(PoisonError::into_inner));
+    let world = World::new(Map::load().unwrap(), Sides { base, max: 5 }, clock);
+
+    (world, hand)
+}
+
+fn tick_clock(hand: &Hand, seconds: f64) {
+    *hand.lock().unwrap() += seconds;
+}
+
+/// Adds a Crustacean with no task and no spawn protection, so only the test sets its input.
+fn place(world: &mut World, x: f64, y: f64) -> u32 {
+    let id = world.add(false);
+    let troop = world.troops.get_mut(&id).unwrap();
+    (troop.x, troop.y, troop.protected_until) = (x, y, 0.0);
     id
 }
 
 fn steer(world: &World, id: u32, input: Input) {
-    world.players[&id].controls.set(input);
-}
-
-fn fighter(world: &World, id: u32) -> &Fighter {
-    &world.players[&id]
+    world.troops[&id].controls.set(input);
 }
 
 /// Steps the world at the real tick rate for the given number of seconds.
@@ -34,6 +64,22 @@ fn run(world: &mut World, seconds: f64) {
     for _ in 0..(seconds * f64::from(TICK_RATE)).round() as usize {
         world.advance(dt);
     }
+}
+
+/// Fires a Gopher bullet at the troop from 100 units to its right.
+fn shoot(world: &mut World, id: u32) {
+    let (x, y) = (world.troops[&id].x, world.troops[&id].y);
+    world.bullets.next_id += 1;
+    world.bullets.list.push(Shot {
+        id: world.bullets.next_id,
+        shooter: ENEMY,
+        faction: 0,
+        x: x + 100.0,
+        y,
+        angle: PI,
+        traveled: 0.0,
+        blocked: Vec::new(),
+    });
 }
 
 fn walk(angle: f64) -> Input {
@@ -51,68 +97,103 @@ fn fire() -> Input {
     }
 }
 
+fn gopher(id: u32, x: f64, y: f64, hp: u8) -> Troop {
+    Troop {
+        id,
+        x,
+        y,
+        angle: 0.0,
+        hp,
+        flags: 0,
+        adjective: 0,
+        noun: 0,
+    }
+}
+
 fn near(got: f64, want: f64) -> bool {
     (got - want).abs() < 1e-6
 }
 
+fn sent(world: &World, wanted: fn(&Event) -> bool) -> Vec<Event> {
+    world
+        .peer
+        .outbox
+        .iter()
+        .filter(|event| wanted(event))
+        .cloned()
+        .collect()
+}
+
 #[test]
-fn players_walk_at_their_speed_and_stop_at_walls_and_edges() {
+fn troops_walk_at_their_speed_and_stop_at_walls_and_edges() {
     let mut world = world(0);
-    let walker = join(&mut world, 1100.0, 1250.0);
-    let edge = join(&mut world, 100.0, 1000.0);
-    let wall = join(&mut world, 500.0, 500.0);
+    let walker = place(&mut world, LANE.0, LANE.1);
+    let edge = place(&mut world, 100.0, 200.0);
+    let wall = place(&mut world, WALL_START.0, WALL_START.1);
     steer(&world, walker, walk(0.0));
     steer(&world, edge, walk(PI));
     steer(&world, wall, walk(0.0));
 
     run(&mut world, 1.0);
 
-    let walker = fighter(&world, walker);
+    let walker = &world.troops[&walker];
     assert!(
-        near(walker.x, 1360.0) && near(walker.y, 1250.0),
+        near(walker.x, 760.0) && near(walker.y, 200.0),
         "walker at ({}, {})",
         walker.x,
         walker.y
     );
     assert!(
-        near(fighter(&world, edge).x, 20.0),
+        near(world.troops[&edge].x, 20.0),
         "edge walker at x {}",
-        fighter(&world, edge).x
+        world.troops[&edge].x
     );
     assert!(
-        near(fighter(&world, wall).x, 580.0),
+        near(world.troops[&wall].x, 1782.0),
         "wall walker at x {}",
-        fighter(&world, wall).x
+        world.troops[&wall].x
     );
 }
 
 #[test]
-fn speed_makes_players_forty_percent_faster() {
+fn speed_makes_troops_forty_percent_faster() {
     let mut world = world(0);
-    let id = join(&mut world, 1100.0, 1250.0);
-    world.players.get_mut(&id).unwrap().speed_until = 100.0;
+    let id = place(&mut world, LANE.0, LANE.1);
+    world.troops.get_mut(&id).unwrap().speed_until = 100.0;
     steer(&world, id, walk(0.0));
 
     run(&mut world, 1.0);
 
-    assert!(near(fighter(&world, id).x, 1464.0), "x {}", fighter(&world, id).x);
+    assert!(near(world.troops[&id].x, 864.0), "x {}", world.troops[&id].x);
+}
+
+#[test]
+fn a_long_step_cannot_carry_a_troop_through_a_wall() {
+    let mut world = world(0);
+    let id = place(&mut world, 1780.0, WALL_START.1);
+    world.troops.get_mut(&id).unwrap().speed_until = 100.0;
+    steer(&world, id, walk(0.0));
+
+    world.advance(0.25);
+
+    assert!(world.troops[&id].x <= 1782.0, "x {}", world.troops[&id].x);
 }
 
 #[test]
 fn bullets_stop_at_obstacles_and_expire_at_their_range() {
     let mut world = world(0);
-    let walled = join(&mut world, 500.0, 500.0);
-    let open = join(&mut world, 1100.0, 850.0);
+    let walled = place(&mut world, 1722.0, WALL_START.1);
+    let in_lane = place(&mut world, LANE.0, LANE.1);
     steer(&world, walled, fire());
-    steer(&world, open, fire());
+    steer(&world, in_lane, fire());
     run(&mut world, 0.05);
     steer(&world, walled, Input::default());
-    steer(&world, open, Input::default());
+    steer(&world, in_lane, Input::default());
     assert_eq!(world.bullets.list.len(), 2);
 
     run(&mut world, 0.05);
-    assert_eq!(world.bullets.list.len(), 1, "the wall at x 600 should stop one bullet");
-    assert_eq!(world.bullets.list[0].shooter, open);
+    assert_eq!(world.bullets.list.len(), 1, "the log should stop one bullet");
+    assert_eq!(world.bullets.list[0].shooter, in_lane);
 
     run(&mut world, 0.85);
     assert_eq!(
@@ -121,43 +202,41 @@ fn bullets_stop_at_obstacles_and_expire_at_their_range() {
         "the bullet expired before flying 900 units"
     );
     run(&mut world, 0.05);
-    assert!(world.bullets.list.is_empty(), "the bullet flew past 900 units");
+    assert!(world.bullets.list.is_empty(), "a bullet still flies after 900 units");
 }
 
 #[test]
 fn a_faction_never_hits_itself() {
     let mut world = world(0);
-    let shooter = join(&mut world, 1100.0, 850.0);
-    let teammate = join(&mut world, 1300.0, 850.0);
-    world.players.get_mut(&teammate).unwrap().protected_until = 0.0;
+    let shooter = place(&mut world, LANE.0, LANE.1);
+    let teammate = place(&mut world, LANE.0 + 200.0, LANE.1);
     steer(&world, shooter, fire());
 
     run(&mut world, 0.5);
 
-    assert_eq!(fighter(&world, teammate).hp, MAX_HP);
+    assert_eq!(world.troops[&teammate].hp, MAX_HP);
 }
 
 #[test]
-fn fire_rate_is_enforced() {
+fn fire_rate_is_enforced_and_shots_counted() {
     for (rapid, shots) in [(false, 4), (true, 8)] {
         let mut world = world(0);
-        let id = join(&mut world, 1100.0, 850.0);
+        let id = place(&mut world, LANE.0, LANE.1);
         if rapid {
-            world.players.get_mut(&id).unwrap().rapid_until = 100.0;
+            world.troops.get_mut(&id).unwrap().rapid_until = 100.0;
         }
         steer(&world, id, fire());
 
         run(&mut world, 1.0);
 
-        assert_eq!(world.bullets.next_id, shots, "rapid fire {rapid}");
+        assert_eq!(world.battle.totals.shots, shots, "rapid fire {rapid}");
     }
 }
 
 #[test]
-fn borrow_checker_blocks_hits_for_two_seconds_every_fifteen() {
+fn borrow_checker_shields_for_two_seconds_every_fifteen() {
     let mut world = world(0);
-    let id = join(&mut world, 1500.0, 1600.0);
-    run(&mut world, SPAWN_PROTECTION);
+    let id = place(&mut world, LANE.0, LANE.1);
     steer(
         &world,
         id,
@@ -166,78 +245,55 @@ fn borrow_checker_blocks_hits_for_two_seconds_every_fifteen() {
             ..Input::default()
         },
     );
+
     run(&mut world, 0.05);
-    assert_ne!(
-        fighter(&world, id).flags(world.now) & FLAG_SHIELD,
-        0,
-        "the shield is up"
-    );
-
-    shoot_at(&mut world, id);
-    assert_eq!(fighter(&world, id).hp, MAX_HP, "a shielded crab was hit");
-
-    run(&mut world, SHIELD_TIME - 0.15);
+    assert_eq!(world.battle.totals.specials, 1);
+    assert_ne!(world.troops[&id].flags(world.now) & FLAG_SHIELD, 0);
+    run(&mut world, SHIELD_TIME);
     assert_eq!(
-        fighter(&world, id).flags(world.now) & FLAG_SHIELD,
+        world.troops[&id].flags(world.now) & FLAG_SHIELD,
         0,
-        "the shield outlasted 2 s"
+        "the shield lasted past 2 s"
     );
-    steer(&world, id, Input::default());
-    shoot_at(&mut world, id);
-    assert_eq!(fighter(&world, id).hp, MAX_HP - BULLET_DAMAGE);
 
-    steer(
-        &world,
-        id,
-        Input {
-            special: true,
-            ..Input::default()
-        },
-    );
-    run(&mut world, 15.0 - SHIELD_TIME - 0.2);
-    assert_eq!(
-        fighter(&world, id).flags(world.now) & FLAG_SHIELD,
-        0,
-        "the special came back before 15 s"
-    );
-    run(&mut world, 0.1);
-    assert_ne!(
-        fighter(&world, id).flags(world.now) & FLAG_SHIELD,
-        0,
-        "the special did not come back after 15 s"
-    );
+    run(&mut world, 12.95);
+    assert_eq!(world.battle.totals.specials, 1, "a special before the cooldown ended");
+    run(&mut world, 0.05);
+    assert_eq!(world.battle.totals.specials, 2);
 }
 
-/// Fires one enemy bullet from 100 units to the right of the fighter and lets it land.
-fn shoot_at(world: &mut World, id: u32) {
-    let (x, y) = (fighter(world, id).x, fighter(world, id).y);
-    world.bullets.spawn(ENEMY, x + 100.0, y, PI);
-    run(world, 0.15);
+#[test]
+fn each_shielded_troop_blocks_a_bullet_once() {
+    let mut world = world(0);
+    let front = place(&mut world, LANE.0, LANE.1);
+    let back = place(&mut world, LANE.0 - 60.0, LANE.1);
+    for id in [front, back] {
+        world.troops.get_mut(&id).unwrap().shield_until = 100.0;
+    }
+
+    shoot(&mut world, front);
+    run(&mut world, 0.3);
+
+    assert_eq!((world.troops[&front].hp, world.troops[&back].hp), (MAX_HP, MAX_HP));
+    assert_eq!(world.battle.totals.special_effect, 2, "one block per shielded troop");
 }
 
 #[test]
 fn power_ups_last_eight_seconds_and_come_back_after_twenty() {
     let mut world = world(0);
-    let id = join(&mut world, 2550.0, 1000.0);
+    let (x, y) = (world.power_ups[0].x, world.power_ups[0].y);
+    let id = place(&mut world, x, y);
 
     run(&mut world, 0.05);
-    assert!(
-        world.now < fighter(&world, id).speed_until,
-        "standing on the power-up didn't pick it up"
-    );
-    assert!(!world.power_ups[0].waiting);
-    world.players.get_mut(&id).unwrap().x = 2700.0;
+    let speed = |world: &World| active(world.now, world.troops[&id].speed_until);
+    assert!(speed(&world) && !world.power_ups[0].waiting && world.battle.totals.power_ups == 1);
+    let troop = world.troops.get_mut(&id).unwrap();
+    (troop.x, troop.y) = LANE;
 
     run(&mut world, 7.9);
-    assert!(
-        world.now < fighter(&world, id).speed_until - 1e-6,
-        "speed wore off before 8 s"
-    );
+    assert!(speed(&world), "speed wore off before 8 s");
     run(&mut world, 0.1);
-    assert!(
-        world.now >= fighter(&world, id).speed_until - 1e-6,
-        "speed lasted past 8 s"
-    );
+    assert!(!speed(&world), "speed lasted past 8 s");
 
     run(&mut world, 11.9);
     assert!(!world.power_ups[0].waiting, "the power-up came back before 20 s");
@@ -246,349 +302,345 @@ fn power_ups_last_eight_seconds_and_come_back_after_twenty() {
 }
 
 #[test]
-fn only_odd_power_ups_belong_to_crustaceanz() {
+fn only_odd_power_ups_on_the_crab_half_belong_to_crustaceanz() {
     let world = world(0);
 
-    assert_eq!(
-        world.power_ups.iter().map(|spot| spot.id).collect::<Vec<_>>(),
-        [1, 3, 5]
-    );
-}
-
-#[test]
-fn enemy_bullets_kill_and_players_respawn_protected() {
-    let mut world = world(0);
-    let id = join(&mut world, 1500.0, 1600.0);
-    run(&mut world, SPAWN_PROTECTION);
-
-    for _ in 0..5 {
-        shoot_at(&mut world, id);
+    assert_eq!(world.power_ups.len(), 12);
+    for spot in &world.power_ups {
+        assert!(
+            spot.id % 2 == 1 && spot.x >= world.map.width / 2.0,
+            "power-up {}",
+            spot.id
+        );
     }
-    assert!(
-        !fighter(&world, id).alive,
-        "alive with {} hp after five hits",
-        fighter(&world, id).hp
-    );
-
-    run(&mut world, 2.9);
-    assert!(!fighter(&world, id).alive, "respawned before 3 s");
-    run(&mut world, 0.1);
-    let respawned = fighter(&world, id);
-    assert!(respawned.alive && respawned.hp == MAX_HP && respawned.flags(world.now) & FLAG_PROTECTED != 0);
-
-    shoot_at(&mut world, id);
-    assert_eq!(fighter(&world, id).hp, MAX_HP, "hit while protected");
-
-    run(&mut world, 1.9);
-    shoot_at(&mut world, id);
-    assert_eq!(
-        fighter(&world, id).hp,
-        MAX_HP - BULLET_DAMAGE,
-        "protection lasted past 2 s"
-    );
 }
 
 #[test]
-fn bots_fill_the_side_and_leave_for_humans() {
-    let mut world = world(3);
-
-    let spawned = world.advance(0.05);
-    assert_eq!((spawned.len(), world.count(true)), (3, 3));
-
-    join(&mut world, 1500.0, 1600.0);
-    world.advance(0.05);
-    assert_eq!(world.count(true), 2);
-}
-
-#[test]
-fn a_frame_lists_the_receiving_player_first_then_the_nearest() {
+fn the_dead_never_come_back() {
     let mut world = world(0);
-    let far = join(&mut world, 500.0, 1600.0);
-    let me = join(&mut world, 1500.0, 1600.0);
-    let close = join(&mut world, 1400.0, 1600.0);
+    let id = place(&mut world, LANE.0, LANE.1);
+    world.open(1);
+
+    run(&mut world, 2.0);
+    for _ in 0..5 {
+        shoot(&mut world, id);
+        run(&mut world, 0.15);
+    }
+
+    assert!(
+        !world.troops.get(&id).is_some_and(|troop| troop.alive),
+        "alive after five hits"
+    );
+    let kills = sent(&world, |event| matches!(event, Event::Kill { .. }));
+    assert!(
+        matches!(kills.as_slice(), [Event::Kill { bullet_id, shooter_id: ENEMY, victim_id }] if *bullet_id != 0 && *victim_id == id),
+        "kills {kills:?}"
+    );
+    let totals = &world.battle.totals;
+    assert!(
+        totals.deaths == 1 && near(totals.average_lifespan_seconds, 2.7),
+        "{totals:?}"
+    );
+
+    run(&mut world, 10.0);
+    assert!(!world.troops.contains_key(&id) && world.alive() == 0);
+}
+
+#[test]
+fn protected_troops_let_bullets_pass() {
+    let mut world = world(0);
+    let id = place(&mut world, LANE.0, LANE.1);
+    world.troops.get_mut(&id).unwrap().protected_until = SPAWN_PROTECTION;
+
+    shoot(&mut world, id);
+    run(&mut world, 0.15);
+
+    assert_eq!(world.troops[&id].hp, MAX_HP);
+    assert_eq!(
+        world.battle.totals.special_effect, 0,
+        "spawn protection is no Borrow Checker block"
+    );
+}
+
+#[test]
+fn base_troops_top_the_side_up_to_twenty_without_respawning() {
+    let mut world = world(20);
+    run(&mut world, 0.05);
+    assert_eq!((world.alive(), world.battle.totals.fielded), (20, 20));
+
+    let dead = *world.troops.keys().next().unwrap();
+    world.died(dead);
+    world.troops.get_mut(&dead).unwrap().alive = false;
     run(&mut world, 0.05);
 
-    let frame = world.view(me).unwrap();
-
+    assert!(!world.troops.contains_key(&dead));
     assert_eq!(
-        frame.players.iter().map(|player| player.id).collect::<Vec<_>>(),
-        [me, close, far]
+        (world.alive(), world.troops.len(), world.battle.totals.fielded),
+        (20, 20, 21)
     );
-    assert_eq!((frame.special, frame.respawn, frame.power_ups.len()), (0, 0, 3));
 }
 
 #[test]
-fn join_names_are_cleaned() {
-    assert_eq!(clean_name("  Ferris  ").as_deref(), Some("Ferris"));
-    assert_eq!(clean_name("aaaaaaaaaaaaaaaé").as_deref(), Some("aaaaaaaaaaaaaaa"));
-    for unusable in [
-        "",
-        "   ",
-        "\u{0}\u{1}",
-        "sh1t head",
-        "f u c k",
-        "fu2ck",
-        "Kevin's big dicky",
-    ] {
-        assert_eq!(clean_name(unusable), None, "{unusable:?}");
+fn reinforcements_stop_at_the_cap() {
+    let mut world = world(3);
+    run(&mut world, 0.05);
+
+    for _ in 0..2 {
+        let troop = world.reinforce().unwrap();
+        let zone = &world.map.spawns.crustaceanz;
+        assert!(
+            troop.flags & FLAG_REINFORCEMENT != 0
+                && troop.flags & FLAG_PROTECTED != 0
+                && (zone.x..=zone.x + zone.w).contains(&troop.x),
+            "{troop:?}"
+        );
     }
-    for ordinary in ["Push It", "Scunthorpe"] {
-        assert_eq!(clean_name(ordinary).as_deref(), Some(ordinary));
-    }
-    assert_eq!(bot_name(super::CRUSTACEAN_BIT | 3), "Ferris #3");
+    assert!(world.reinforce().is_err(), "a sixth troop past the cap of 5");
+    let totals = &world.battle.totals;
+    assert_eq!((totals.fielded, totals.reinforcements, totals.peak_alive), (5, 2, 5));
 }
 
 #[test]
-fn the_name_filter_agrees_with_every_repo() {
-    #[derive(serde::Deserialize)]
-    struct Case {
-        name: String,
-        offensive: bool,
-    }
-    #[derive(serde::Deserialize)]
-    struct Vectors {
-        cases: Vec<Case>,
-    }
-
-    let vectors: Vectors = serde_json::from_str(include_str!("../../protocol/vectors/names.json")).unwrap();
-    for case in vectors.cases {
-        assert_eq!(super::names::is_offensive(&case.name), case.offensive, "{}", case.name);
-    }
-}
-
-#[test]
-fn one_address_cannot_hold_more_sockets_than_its_share() {
-    let limits = super::Limits {
-        bots_per_side: 0,
-        max_players: 10,
-        max_per_address: 1,
-    };
-    let game = std::sync::Arc::new(super::Game::new(limits).unwrap());
-    let address = std::net::IpAddr::from([203, 0, 113, 7]);
-
-    let seat = game.admit(address);
-    assert!(seat.is_some());
-    assert!(game.admit(address).is_none(), "a second socket was admitted");
+fn every_hour_a_new_battle_starts_from_twenty_troops() {
+    let (mut world, hand) = world_at(20, HALF_PAST + 1799.0);
+    run(&mut world, 0.05);
+    let old = place(&mut world, LANE.0, LANE.1);
+    world.open(1);
+    world.battle.totals.kills = 5;
     assert!(
-        game.admit(std::net::IpAddr::from([203, 0, 113, 8])).is_some(),
-        "another address was refused"
+        world.next_battle(Meter::default()).is_none(),
+        "a new battle before the hour"
     );
 
-    drop(seat);
-    assert!(game.admit(address).is_some(), "the address never got its socket back");
-}
-
-#[test]
-fn a_long_step_cannot_carry_a_player_through_a_wall() {
-    let mut world = world(0);
-    let id = join(&mut world, 580.0, 500.0);
-    world.players.get_mut(&id).unwrap().speed_until = 100.0;
-    steer(&world, id, walk(0.0));
-
-    world.advance(0.25);
+    tick_clock(&hand, 1.0);
+    let last = world.next_battle(Meter::default()).expect("no final stats");
+    run(&mut world, 0.05);
 
     assert!(
-        fighter(&world, id).x <= 580.0,
-        "x {}, want the wall at 600 to hold",
-        fighter(&world, id).x
+        last.r#final && last.totals.kills == 5 && last.veteran.is_some(),
+        "{last:?}"
+    );
+    assert_eq!(world.battle.id, 1_796_662_800);
+    assert!(!world.troops.contains_key(&old));
+    assert_eq!(
+        (world.alive(), world.battle.totals.kills, world.battle.totals.fielded),
+        (20, 0, 20)
     );
 }
 
 #[test]
-fn holding_fire_through_death_does_not_burst_on_respawn() {
+fn the_ace_counts_from_the_hour_and_keeps_kills_landed_after_it_died() {
+    let (mut world, hand) = world_at(0, HALF_PAST);
+    let first = place(&mut world, LANE.0, LANE.1);
+    let second = place(&mut world, LANE.0 + 100.0, LANE.1);
+    let tag = world.troops[&second].tag();
+
+    world.scored(first);
+    tick_clock(&hand, 10.0);
+    world.scored(second);
+    let ace = world.battle.ace.clone().unwrap();
+    assert!(
+        ace.id == first && near(ace.at, 1800.0),
+        "{ace:?} on a tie, want the first to one kill"
+    );
+
+    world.troops.get_mut(&second).unwrap().alive = false;
+    run(&mut world, 0.05);
+    tick_clock(&hand, 10.0);
+    world.scored(second);
+
+    let ace = world.battle.ace.clone().unwrap();
+    assert!(
+        ace.id == second && ace.kills == 2 && near(ace.at, 1820.0) && ace.tag == tag,
+        "{ace:?}"
+    );
+}
+
+#[test]
+fn the_veteran_is_the_longest_life_alive_or_dead() {
     let mut world = world(0);
-    let id = join(&mut world, 1500.0, 1600.0);
-    run(&mut world, SPAWN_PROTECTION);
+    let early = place(&mut world, LANE.0, LANE.1);
+    run(&mut world, 10.0);
+    let late = place(&mut world, LANE.0 + 100.0, LANE.1);
+
+    world.died(early);
+    world.troops.get_mut(&early).unwrap().alive = false;
+    run(&mut world, 5.0);
+    world.check_veterans();
+    let veteran = world.battle.veteran.clone().unwrap();
+    assert!(veteran.id == early && near(veteran.seconds, 10.0), "{veteran:?}");
+
+    run(&mut world, 6.0);
+    world.check_veterans();
+    let veteran = world.battle.veteran.clone().unwrap();
+    assert!(veteran.id == late && near(veteran.seconds, 11.0), "{veteran:?}");
+}
+
+#[test]
+fn hits_and_kills_reported_by_the_peer_are_counted_for_this_battle_only() {
+    let mut world = world(0);
+    let id = place(&mut world, LANE.0, LANE.1);
     steer(&world, id, fire());
-    for _ in 0..5 {
-        shoot_at(&mut world, id);
-    }
-    run(&mut world, 3.0);
-    assert!(fighter(&world, id).alive, "not respawned");
+    run(&mut world, 0.05);
+    steer(&world, id, Input::default());
+    let bullet = world.bullets.list[0].id;
+    let stranger = CRUSTACEAN_BIT | 999;
 
-    let before = world.bullets.next_id;
-    run(&mut world, 1.0);
-
-    assert_eq!(
-        world.bullets.next_id - before,
-        4,
-        "shots in the first second after respawn"
-    );
-}
-
-// Link tests stand in for the Gopherz server: they open a session by hand, feed the world link
-// ticks, and read the events it queues for the peer.
-
-fn gopher(id: u32, x: f64, y: f64, flags: u8) -> super::Player {
-    super::Player {
-        id,
-        x,
-        y,
-        angle: 0.0,
-        hp: MAX_HP,
-        flags,
-        name: "Ada".to_owned(),
-    }
-}
-
-fn tick(players: Vec<super::Player>, events: Vec<Event>) -> super::LinkTick {
-    super::LinkTick {
+    world.receive(LinkTick {
         tick: 1,
-        players,
-        events,
-    }
+        troops: Vec::new(),
+        events: vec![
+            Event::Hit {
+                bullet_id: bullet,
+                shooter_id: id,
+                victim_id: ENEMY,
+            },
+            Event::Kill {
+                bullet_id: bullet,
+                shooter_id: id,
+                victim_id: ENEMY,
+            },
+            Event::Hit {
+                bullet_id: stranger,
+                shooter_id: stranger,
+                victim_id: ENEMY + 1,
+            },
+            Event::Kill {
+                bullet_id: stranger,
+                shooter_id: stranger,
+                victim_id: ENEMY + 1,
+            },
+        ],
+    });
+
+    let totals = &world.battle.totals;
+    assert_eq!(
+        (totals.shots, totals.hits, totals.kills),
+        (1, 1, 1),
+        "nothing for the last hour's shooter"
+    );
+    assert!(world.bullets.list.is_empty(), "the bullet that hit is still flying");
 }
 
-fn sent(world: &World, wire: fn(&Event) -> bool) -> Vec<Event> {
-    world.peer.outbox.iter().filter(|event| wire(event)).cloned().collect()
+#[test]
+fn a_troop_with_no_enemy_in_sight_marches_toward_the_nearest() {
+    let mut world = world(0);
+    let id = place(&mut world, LANE.0, LANE.1);
+    world.peer.troops.insert(ENEMY, gopher(ENEMY, LANE.0, 1500.0, MAX_HP));
+    world
+        .peer
+        .troops
+        .insert(ENEMY + 1, gopher(ENEMY + 1, 4000.0, 200.0, MAX_HP));
+
+    let (input, steer) = world.decide(&world.troops[&id]);
+
+    assert!(steer && !input.fire && near(input.move_angle, FRAC_PI_2), "{input:?}");
 }
 
-fn frame_ids(world: &World, id: u32) -> Vec<u32> {
-    let mut ids: Vec<u32> = world.view(id).unwrap().players.iter().map(|player| player.id).collect();
-    ids.sort_unstable();
-    ids
+#[test]
+fn a_wounded_crab_raises_borrow_checker() {
+    let mut world = world(0);
+    let id = place(&mut world, LANE.0, LANE.1);
+    world
+        .peer
+        .troops
+        .insert(ENEMY, gopher(ENEMY, LANE.0 + 400.0, LANE.1, MAX_HP));
+
+    let (input, _) = world.decide(&world.troops[&id]);
+    assert!(input.fire && !input.special, "{input:?} at full health");
+
+    world.troops.get_mut(&id).unwrap().hp = 60;
+    let (input, _) = world.decide(&world.troops[&id]);
+    assert!(input.fire && input.special, "{input:?} at 60 HP");
+}
+
+#[test]
+fn a_view_sees_only_what_is_inside_it_nearest_the_center_first() {
+    let mut world = world(0);
+    let center = place(&mut world, 1000.0, 1000.0);
+    let margin = place(&mut world, 1650.0, 1000.0);
+    place(&mut world, 2500.0, 1000.0);
+    world.peer.troops.insert(ENEMY, gopher(ENEMY, 1100.0, 1000.0, MAX_HP));
+    world
+        .peer
+        .troops
+        .insert(ENEMY + 1, gopher(ENEMY + 1, 1050.0, 1000.0, 0));
+    world.battle.ace_id = margin;
+
+    let frame = world.view(View {
+        x: 500.0,
+        y: 700.0,
+        w: 1000.0,
+        h: 600.0,
+    });
+
+    let ids: Vec<u32> = frame.troops.iter().map(|troop| troop.id).collect();
+    assert_eq!(
+        ids,
+        [center, ENEMY, margin],
+        "the center, the living Gopher, then the margin"
+    );
+    assert_eq!(frame.ace, margin);
 }
 
 #[test]
 fn mirrors_follow_the_peers_ticks_and_leave_with_the_link() {
     let mut world = world(0);
-    let me = join(&mut world, 1500.0, 1600.0);
+    place(&mut world, 7500.0, 1600.0);
     world.open(1);
+    let ids = |world: &World| -> Vec<u32> {
+        let mut ids: Vec<u32> = world.dots().iter().map(|dot| u32::from(dot.faction)).collect();
+        ids.sort_unstable();
+        ids
+    };
 
-    let posing = gopher(CRUSTACEAN_BIT | 99, 0.0, 0.0, 0);
-    world.receive(tick(
-        vec![gopher(1, 100.0, 100.0, 0), gopher(2, 200.0, 200.0, 0), posing],
-        vec![],
-    ));
-    assert_eq!(
-        frame_ids(&world, me),
-        [1, 2, me],
-        "both Gophers and no Crustacean posing as one"
-    );
+    let posing = gopher(CRUSTACEAN_BIT | 99, 300.0, 300.0, MAX_HP);
+    world.receive(LinkTick {
+        tick: 1,
+        troops: vec![gopher(1, 100.0, 100.0, MAX_HP), gopher(2, 200.0, 200.0, MAX_HP), posing],
+        events: Vec::new(),
+    });
+    assert_eq!(ids(&world), [0, 0, 1], "both Gophers and no Crustacean posing as one");
 
-    world.receive(tick(vec![gopher(2, 200.0, 200.0, 0)], vec![]));
-    assert_eq!(frame_ids(&world, me), [2, me], "the missing Gopher left");
+    world.receive(LinkTick {
+        tick: 2,
+        troops: vec![gopher(2, 200.0, 200.0, MAX_HP)],
+        events: Vec::new(),
+    });
+    assert_eq!(ids(&world), [0, 1], "the missing Gopher gone");
 
     world.close_link(1);
-    assert_eq!(frame_ids(&world, me), [me], "mirrors left with the link");
-}
-
-#[test]
-fn peer_bullets_hurt_crustaceanz_and_report_hits_and_kills() {
-    let mut world = world(0);
-    let me = join(&mut world, 1500.0, 1600.0);
-    run(&mut world, SPAWN_PROTECTION);
-    world.open(1);
-    let (x, y) = (fighter(&world, me).x, fighter(&world, me).y);
-
-    for bullet_id in 10..15 {
-        let bullet = Event::Bullet {
-            bullet_id,
-            shooter_id: 3,
-            x: x + 100.0,
-            y,
-            angle: PI,
-        };
-        world.receive(tick(vec![], vec![bullet]));
-        run(&mut world, 0.15);
-    }
-
-    let hits = sent(&world, |event| matches!(event, Event::Hit { .. }));
-    assert_eq!(hits.len(), 5);
-    assert_eq!(
-        hits[0],
-        Event::Hit {
-            bullet_id: 10,
-            shooter_id: 3,
-            victim_id: me
-        }
-    );
-    assert_eq!(
-        sent(&world, |event| matches!(event, Event::Kill { .. })),
-        [Event::Kill {
-            shooter_id: 3,
-            victim_id: me
-        }]
-    );
-    assert!(!fighter(&world, me).alive);
-    assert_eq!(fighter(&world, me).killer_faction, super::Faction::Gopherz);
-}
-
-#[test]
-fn crustacean_bullets_pass_through_mirrors_and_go_to_the_peer() {
-    let mut world = world(0);
-    let shooter = join(&mut world, 1500.0, 1600.0);
-    world.open(1);
-    world.receive(tick(vec![gopher(1, 1650.0, 1600.0, 0)], vec![]));
-
-    steer(&world, shooter, fire());
-    run(&mut world, 0.3);
-
-    let bullets = sent(&world, |event| matches!(event, Event::Bullet { .. }));
-    assert!(
-        matches!(bullets.first(), Some(Event::Bullet { bullet_id, shooter_id, .. })
-            if *shooter_id == shooter && bullet_id & CRUSTACEAN_BIT != 0),
-        "bullet events {bullets:?}, want the Crustacean's shots with Crustacean IDs"
-    );
-    assert!(sent(&world, |event| matches!(event, Event::Hit { .. })).is_empty());
-    assert_eq!(
-        fighter(&world, shooter).score,
-        0,
-        "the peer decides hits on its own players"
-    );
-}
-
-#[test]
-fn hits_and_kills_from_the_peer_score_for_the_crustacean() {
-    let mut world = world(0);
-    let shooter = join(&mut world, 1500.0, 1600.0);
-    world.open(1);
-    let bullet_id = world.bullets.spawn(shooter, 0.0, 0.0, 0.0);
-
-    world.receive(tick(
-        vec![],
-        vec![
-            Event::Hit {
-                bullet_id,
-                shooter_id: shooter,
-                victim_id: 1,
-            },
-            Event::Kill {
-                shooter_id: shooter,
-                victim_id: 1,
-            },
-        ],
-    ));
-
-    assert_eq!(fighter(&world, shooter).score, 1 + 10);
-    assert!(world.bullets.list.is_empty(), "the bullet that hit is gone");
+    assert_eq!(ids(&world), [1], "only the Crustacean after the link dropped");
 }
 
 #[test]
 fn the_first_claim_on_a_crustacean_power_up_wins() {
     let mut world = world(0);
     world.open(1);
-    let power_up_id = world.power_ups[0].id;
+    world.peer.outbox.clear();
+    let id = world.power_ups[0].id;
 
-    world.receive(tick(
-        vec![],
-        vec![
+    world.receive(LinkTick {
+        tick: 1,
+        troops: Vec::new(),
+        events: vec![
             Event::Claim {
-                power_up_id,
-                player_id: 1,
+                power_up_id: id,
+                troop_id: 1,
             },
             Event::Claim {
-                power_up_id,
-                player_id: 2,
+                power_up_id: id,
+                troop_id: 2,
             },
         ],
-    ));
+    });
 
+    let pickups = sent(&world, |event| matches!(event, Event::Pickup { .. }));
     assert_eq!(
-        sent(&world, |event| matches!(event, Event::Pickup { .. })),
+        pickups,
         [Event::Pickup {
-            power_up_id,
-            player_id: 1
+            power_up_id: id,
+            troop_id: 1
         }]
     );
     assert!(!world.power_ups[0].waiting);
@@ -597,122 +649,129 @@ fn the_first_claim_on_a_crustacean_power_up_wins() {
 #[test]
 fn claiming_a_gopher_power_up_waits_for_its_owner() {
     let mut world = world(0);
-    let (power_up_id, kind, x, y) = {
-        let spot = &world.peer.power_ups[0];
-        (spot.id, spot.kind, spot.x, spot.y)
-    };
-    let me = join(&mut world, x, y);
+    let (spot_id, x, y) = (
+        world.peer.power_ups[0].id,
+        world.peer.power_ups[0].x,
+        world.peer.power_ups[0].y,
+    );
+    let id = place(&mut world, x, y);
     world.open(1);
     let claims = |world: &World| sent(world, |event| matches!(event, Event::Claim { .. })).len();
 
     run(&mut world, 0.5);
-    assert_eq!(claims(&world), 0, "claimed before the owner spawned it");
+    assert_eq!(claims(&world), 0, "a claim before the owner spawned it");
 
-    world.receive(tick(vec![], vec![Event::Spawn { power_up_id }]));
+    world.receive(LinkTick {
+        tick: 1,
+        troops: Vec::new(),
+        events: vec![Event::Spawn { power_up_id: spot_id }],
+    });
     run(&mut world, 0.5);
-    assert_eq!(
-        sent(&world, |event| matches!(event, Event::Claim { .. })),
-        [Event::Claim {
-            power_up_id,
-            player_id: me
-        }]
-    );
+    assert_eq!(claims(&world), 1, "want one claim until the owner answers");
     run(&mut world, 1.0);
-    assert_eq!(claims(&world), 2, "no second claim once the first went unanswered");
+    assert_eq!(claims(&world), 2, "want a second claim once the first went unanswered");
 
-    world.receive(tick(
-        vec![],
-        vec![Event::Pickup {
-            power_up_id,
-            player_id: me,
+    world.receive(LinkTick {
+        tick: 2,
+        troops: Vec::new(),
+        events: vec![Event::Pickup {
+            power_up_id: spot_id,
+            troop_id: id,
         }],
-    ));
-    let until = match kind {
-        PowerUpKind::Speed => fighter(&world, me).speed_until,
-        PowerUpKind::Rapid => fighter(&world, me).rapid_until,
+    });
+    let troop = &world.troops[&id];
+    assert!(active(world.now, troop.speed_until.max(troop.rapid_until)));
+    assert_eq!(world.battle.totals.power_ups, 1);
+    assert!(!world.peer.power_ups[0].waiting);
+}
+
+#[test]
+fn the_peers_stats_join_the_battle_and_stale_ones_are_ignored() {
+    let mut world = world(0);
+    let ours = place(&mut world, 7500.0, 1600.0);
+    world.open(1);
+    world.battle.ace = Some(Ace {
+        id: ours,
+        tag: "Calm Crab".to_owned(),
+        faction: Faction::Crustaceanz,
+        kills: 3,
+        at: 50.0,
+    });
+    world.battle.veteran = Some(Veteran {
+        id: ours,
+        tag: "Calm Crab".to_owned(),
+        faction: Faction::Crustaceanz,
+        seconds: 100.0,
+    });
+    let stats = LinkStats {
+        battle: world.battle.id,
+        process: "p1".to_owned(),
+        r#final: false,
+        totals: Totals {
+            kills: 4,
+            ..Totals::default()
+        },
+        ace: Some(Ace {
+            id: ENEMY,
+            tag: "Brave Gopher".to_owned(),
+            faction: Faction::Gopherz,
+            kills: 3,
+            at: 40.0,
+        }),
+        veteran: Some(Veteran {
+            id: ENEMY,
+            tag: "Brave Gopher".to_owned(),
+            faction: Faction::Gopherz,
+            seconds: 90.0,
+        }),
+        viewers: 2,
+        meter: Meter {
+            runtime: "go".to_owned(),
+            ..Meter::default()
+        },
+        runtime: Runtime {
+            peak_troops: 25,
+            ..Runtime::default()
+        },
+        lead: Some(LeadCount {
+            changes: 3,
+            biggest: None,
+        }),
     };
-    assert!(world.now < until, "the granted power-up had no effect");
-    assert!(
-        !world.peer.power_ups[0].waiting,
-        "the power-up still shows after the owner handed it out"
-    );
-}
 
-#[test]
-fn opening_the_link_announces_waiting_power_ups() {
-    let mut world = world(0);
-    world.power_ups[0].waiting = false;
-    let taken = world.power_ups[0].id;
+    world.peer_stats(stats.clone());
+    world.peer_stats(LinkStats {
+        battle: world.battle.id - 3600,
+        totals: Totals {
+            kills: 99,
+            ..Totals::default()
+        },
+        ..stats
+    });
+    let battle = world.merged(None);
 
-    world.open(1);
-
-    let spawns = sent(&world, |event| matches!(event, Event::Spawn { .. }));
-    assert_eq!(spawns.len(), world.power_ups.len() - 1);
-    assert!(
-        spawns.iter().all(
-            |event| matches!(event, Event::Spawn { power_up_id } if power_up_id % 2 == 1 && *power_up_id != taken)
-        )
-    );
-}
-
-#[test]
-fn a_new_session_replaces_the_old_one() {
-    let mut world = world(0);
-    world.open(1);
-    world.receive(tick(vec![gopher(1, 100.0, 100.0, 0)], vec![]));
-
-    world.open(2);
-    world.close_link(1);
-
-    assert!(world.linked(), "closing the replaced session dropped the new one");
-    assert!(world.peer.players.is_empty(), "the new session kept the old mirrors");
-}
-
-#[test]
-fn bots_even_out_the_sides_across_the_link() {
-    let mut world = world(2);
-    join(&mut world, 1500.0, 1600.0);
-    world.open(1);
-    world.receive(tick(
-        vec![
-            gopher(1, 0.0, 0.0, FLAG_HUMAN),
-            gopher(2, 0.0, 0.0, FLAG_HUMAN),
-            gopher(3, 0.0, 0.0, FLAG_HUMAN),
-            gopher(4, 0.0, 0.0, 0),
-        ],
-        vec![],
-    ));
-
-    world.advance(0.05);
-
+    assert_eq!(battle.factions.gopherz.kills, 4);
+    assert_eq!(battle.runtime.gopherz.map(|runtime| runtime.peak_troops), Some(25));
+    assert_eq!(battle.meters.gopherz.map(|meter| meter.runtime), Some("go".to_owned()));
     assert_eq!(
-        (world.count(true), world.count(false)),
-        (2, 1),
-        "three a side to match three Gopher humans"
+        battle.ace.map(|ace| ace.id),
+        Some(ENEMY),
+        "the Gopher got to 3 kills first"
     );
+    assert_eq!(battle.veteran.map(|veteran| veteran.id), Some(ours));
+    assert_eq!((battle.viewers, battle.lead_changes), (2, 3));
 }
 
 #[test]
 fn a_message_budget_allows_a_burst_then_refills_at_sixty_a_second() {
-    use std::time::{Duration, Instant};
-
-    use super::game::Budget;
-
-    fn spend_all(budget: &mut Budget, now: Instant) -> usize {
-        std::iter::from_fn(|| budget.spend(now).then_some(())).count()
-    }
-
     let start = Instant::now();
+    let spend_all = |budget: &mut Budget, now: Instant| (0..).take_while(|_| budget.spend(now)).count();
+
     let mut budget = Budget::full(start);
-    assert_eq!(spend_all(&mut budget, start), 200, "a full budget at once");
+    assert_eq!(spend_all(&mut budget, start), 200);
+    assert_eq!(spend_all(&mut budget, start + std::time::Duration::from_secs(1)), 60);
     assert_eq!(
-        spend_all(&mut budget, start + Duration::from_secs(1)),
-        60,
-        "a second's refill"
-    );
-    assert_eq!(
-        spend_all(&mut budget, start + Duration::from_secs(3600)),
-        200,
-        "an hour idle"
+        spend_all(&mut budget, start + std::time::Duration::from_secs(3600)),
+        200
     );
 }

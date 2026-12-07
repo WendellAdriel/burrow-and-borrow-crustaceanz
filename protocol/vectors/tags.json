@@ -1,0 +1,22 @@
+{
+    "cases": [
+        {
+            "faction": "gopherz",
+            "adjective": 0,
+            "noun": 0,
+            "tag": "Atomic Gopher"
+        },
+        {
+            "faction": "crustaceanz",
+            "adjective": 55,
+            "noun": 23,
+            "tag": "Brisk Iterator"
+        },
+        {
+            "faction": "crustaceanz",
+            "adjective": 2,
+            "noun": 0,
+            "tag": "Brave Crab"
+        }
+    ]
+}

@@ -1,7 +1,7 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use app::arena::{FLAG_HUMAN, Game, LinkTick, Player, decode_link_tick, encode_link_tick};
+use app::arena::{Clock, Game, Limits, LinkTick, Refused, Troop, decode_link_tick, encode_link_tick};
 use app::testing::{CLIENT_URL, LINK_SECRET};
 use futures_util::{SinkExt, StreamExt};
 use laravel::testing::prelude::*;
@@ -11,75 +11,94 @@ use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+const VIEW: &str = r#"{"type":"view","x":3200,"y":1800,"w":1600,"h":900}"#;
+
 #[laravel::test]
 async fn the_home_page_redirects_to_the_client(app: Application) {
     app.get("/").await.assert_redirect_to(CLIENT_URL);
 }
 
 #[laravel::test]
-async fn the_step_tick_advances_the_arena(app: Application) {
+async fn the_step_tick_advances_the_war(app: Application) {
     app.tick("arena-step").await.unwrap();
     app.tick("arena-meter").await.unwrap();
 
-    assert_eq!(app.resolve::<Game>().await.meter().unwrap().players, 20, "the 20 bots");
+    assert_eq!(
+        app.resolve::<Game>().await.meter().unwrap().troops,
+        20,
+        "the 20 base troops"
+    );
 }
 
 #[laravel::test]
-async fn a_player_joins_and_receives_frames(app: Application) {
+async fn a_viewer_sees_the_troops_in_its_view_and_the_whole_battle_on_the_minimap(app: Application) {
     let game = Arc::<Game>::from(app.resolve::<Game>().await);
     let address = serve(app).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
         .await
         .unwrap();
 
-    socket
-        .send(Message::text(r#"{"type":"join","name":"  Ferris  "}"#))
-        .await
-        .unwrap();
     let welcome: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(
-        (
-            &welcome["type"],
-            &welcome["name"],
-            &welcome["faction"],
-            &welcome["protocol"]
-        ),
-        (&json!("welcome"), &json!("Ferris"), &json!("crustaceanz"), &json!(1)),
+        welcome,
+        json!({ "type": "welcome", "protocol": 2, "server": "crustaceanz" })
     );
-    assert_ne!(
-        welcome["id"].as_u64().unwrap() & 0x8000_0000,
+
+    let spawn_zone = r#"{"type":"view","x":7620,"y":2000,"w":300,"h":1000}"#;
+    assert_eq!(
+        troops_in_frame(&game, &mut socket, spawn_zone).await,
+        20,
+        "all 20 in the spawn zone"
+    );
+    let far_away = r#"{"type":"view","x":1000,"y":500,"w":1000,"h":600}"#;
+    assert_eq!(
+        troops_in_frame(&game, &mut socket, far_away).await,
         0,
-        "Crustaceanz IDs carry the top bit"
+        "none far from the spawn zone"
     );
 
-    game.step();
-
-    let frame = socket.next().await.unwrap().unwrap();
-    assert!(
-        matches!(&frame, Message::Binary(data) if data.first() == Some(&1)),
-        "got {frame:?}"
+    game.measure().unwrap();
+    let (mut minimap, mut battle) = (None, false);
+    while minimap.is_none() || !battle {
+        match socket.next().await.unwrap().unwrap() {
+            Message::Binary(data) if data[0] == 2 => minimap = Some(data),
+            Message::Text(text) => battle |= text.contains(r#""type":"battle""#),
+            _ => {}
+        }
+    }
+    let minimap = minimap.unwrap();
+    assert_eq!(
+        u16::from_le_bytes([minimap[1], minimap[2]]),
+        20,
+        "the 20 Crustaceanz on the minimap"
     );
 }
 
-#[laravel::test]
-async fn a_socket_that_does_not_join_first_is_closed(app: Application) {
-    let address = serve(app).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
-        .await
-        .unwrap();
+/// Sends the view, steps until a frame follows it, and counts that frame's troops.
+async fn troops_in_frame(game: &Arc<Game>, socket: &mut Socket, view: &str) -> u16 {
+    socket.send(Message::text(view)).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    game.step();
+    game.step();
 
-    socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
-
-    assert!(matches!(socket.next().await, Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1008));
+    loop {
+        if let Message::Binary(data) = socket.next().await.unwrap().unwrap()
+            && data[0] == 1
+        {
+            return u16::from_le_bytes([data[14], data[15]]);
+        }
+    }
 }
 
 #[laravel::test]
 async fn a_socket_that_floods_the_server_is_closed(app: Application) {
     let address = serve(app).await;
-    let mut socket = joined(address).await;
+    let mut socket = watching(address).await;
 
     for _ in 0..300 {
-        if socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.is_err() {
+        if socket.send(Message::text(VIEW)).await.is_err() {
             break;
         }
     }
@@ -100,20 +119,20 @@ async fn a_socket_that_floods_the_server_is_closed(app: Application) {
     assert_eq!((u16::from(frame.code), frame.reason.as_str()), (1008, "slow down"));
 }
 
-/// A stalled connection delivers its queued input at once, and play then goes on at the client's pace.
+/// A stalled connection delivers its queued views at once, and then goes on at the client's pace.
 #[laravel::test]
 async fn a_socket_that_catches_up_after_a_stall_stays_open(app: Application) {
     let address = serve(app).await;
-    let mut socket = joined(address).await;
+    let mut socket = watching(address).await;
 
     for _ in 0..200 {
-        socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
+        socket.send(Message::text(VIEW)).await.unwrap();
     }
     let next = tokio::time::timeout(std::time::Duration::from_millis(1500), socket.next()).await;
     assert!(next.is_err(), "a 200 message burst ended the socket with {next:?}");
 
     for _ in 0..60 {
-        socket.send(Message::binary(vec![1, 0, 0, 0, 0, 0, 0])).await.unwrap();
+        socket.send(Message::text(VIEW)).await.unwrap();
     }
     let next = tokio::time::timeout(std::time::Duration::from_millis(300), socket.next()).await;
     assert!(
@@ -123,11 +142,11 @@ async fn a_socket_that_catches_up_after_a_stall_stays_open(app: Application) {
 }
 
 #[laravel::test]
-async fn one_address_past_its_share_is_told_why(app: Application) {
+async fn one_address_may_watch_twenty_times(app: Application) {
     let address = serve(app).await;
     let mut sockets = Vec::new();
     for _ in 0..20 {
-        sockets.push(joined(address).await);
+        sockets.push(watching(address).await);
     }
 
     let (mut extra, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
@@ -136,60 +155,12 @@ async fn one_address_past_its_share_is_told_why(app: Application) {
 
     assert!(matches!(
         extra.next().await,
-        Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1013 && frame.reason.contains("Too many games")
+        Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1013 && frame.reason.contains("Too many battles")
     ));
 }
 
 #[laravel::test]
-async fn a_ping_is_answered_with_a_pong_right_after_the_next_frame(app: Application) {
-    let game = Arc::<Game>::from(app.resolve::<Game>().await);
-    let address = serve(app).await;
-    let mut socket = joined(address).await;
-    socket.send(Message::text(r#"{"type":"ping"}"#)).await.unwrap();
-
-    // The ping and the step race, so the world steps until the pong comes.
-    let mut before = None;
-    let mut pong = false;
-    'stepping: for _ in 0..40 {
-        game.step();
-        while let Ok(Some(Ok(message))) =
-            tokio::time::timeout(std::time::Duration::from_millis(50), socket.next()).await
-        {
-            if message.to_text().is_ok_and(|text| text == r#"{"type":"pong"}"#) {
-                pong = true;
-                break 'stepping;
-            }
-            before = Some(message);
-        }
-    }
-
-    assert!(pong, "no pong");
-    assert!(
-        matches!(before, Some(Message::Binary(_))),
-        "the pong followed {before:?}, want a frame"
-    );
-}
-
-#[laravel::test]
-async fn a_join_with_no_name_is_closed_with_a_reason(app: Application) {
-    let address = serve(app).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
-        .await
-        .unwrap();
-
-    socket
-        .send(Message::text(r#"{"type":"join","name":"  "}"#))
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        socket.next().await,
-        Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1008 && frame.reason.as_str() == "pick a name to play"
-    ));
-}
-
-#[laravel::test]
-async fn the_game_socket_refuses_other_sites(app: Application) {
+async fn the_viewer_socket_refuses_other_sites(app: Application) {
     let address = serve(app).await;
 
     let error = tokio_tungstenite::connect_async(request(address, "/ws", Some("https://evil.test"), None))
@@ -200,11 +171,9 @@ async fn the_game_socket_refuses_other_sites(app: Application) {
 }
 
 #[laravel::test]
-async fn the_game_socket_answers_a_close(app: Application) {
+async fn the_viewer_socket_answers_a_close(app: Application) {
     let address = serve(app).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
-        .await
-        .unwrap();
+    let mut socket = watching(address).await;
 
     socket.send(Message::Close(None)).await.unwrap();
 
@@ -242,11 +211,11 @@ async fn the_link_greets_the_peer_and_refuses_another_faction(app: Application) 
 
     assert_eq!(
         socket.next().await.unwrap().unwrap(),
-        Message::text(r#"{"type":"hello","protocol":1,"faction":"crustaceanz"}"#)
+        Message::text(r#"{"type":"hello","protocol":2,"faction":"crustaceanz"}"#)
     );
     socket
         .send(Message::text(
-            r#"{"type":"hello","protocol":1,"faction":"crustaceanz"}"#,
+            r#"{"type":"hello","protocol":2,"faction":"crustaceanz"}"#,
         ))
         .await
         .unwrap();
@@ -263,24 +232,25 @@ async fn the_link_carries_ticks_both_ways(app: Application) {
         .unwrap();
     socket.next().await.unwrap().unwrap();
     socket
-        .send(Message::text(r#"{"type":"hello","protocol":1,"faction":"gopherz"}"#))
+        .send(Message::text(r#"{"type":"hello","protocol":2,"faction":"gopherz"}"#))
         .await
         .unwrap();
-    let gopher = Player {
+    let gopher = Troop {
         id: 7,
         x: 100.0,
         y: 100.0,
         angle: 0.0,
         hp: 100,
-        flags: FLAG_HUMAN,
-        name: "Ada".to_owned(),
+        flags: 0,
+        adjective: 0,
+        noun: 0,
     };
     let mut buf = Vec::new();
     encode_link_tick(
         &mut buf,
         &LinkTick {
             tick: 1,
-            players: vec![gopher],
+            troops: vec![gopher],
             events: Vec::new(),
         },
     );
@@ -294,7 +264,7 @@ async fn the_link_carries_ticks_both_ways(app: Application) {
     };
     game.measure().unwrap();
 
-    assert!(!tick.players.is_empty() && tick.players.iter().all(|player| player.id & 0x8000_0000 != 0));
+    assert!(!tick.troops.is_empty() && tick.troops.iter().all(|troop| troop.id & 0x8000_0000 != 0));
     assert!(game.stats().link_up);
 }
 
@@ -343,7 +313,7 @@ async fn the_link_probe_refuses_a_wrong_secret(app: Application) {
 }
 
 #[laravel::test]
-async fn stats_let_the_client_read_both_factions(app: Application) {
+async fn stats_let_the_client_read_the_battle(app: Application) {
     let response = app.get("/stats").await;
 
     response
@@ -351,8 +321,8 @@ async fn stats_let_the_client_read_both_factions(app: Application) {
         .assert_header("access-control-allow-origin", CLIENT_URL);
     let stats: Value = response.json();
     assert_eq!(stats["linkUp"], json!(false));
-    assert_eq!(stats["factions"]["gopherz"]["score"], json!(0));
-    assert!(stats.get("linkRttMillis").is_none());
+    assert_eq!(stats["factions"]["gopherz"]["kills"], json!(0));
+    assert!(stats["runtime"].get("gopherz").is_none() && stats.get("linkRttMillis").is_none());
 }
 
 async fn serve(app: Application) -> SocketAddr {
@@ -364,13 +334,9 @@ async fn serve(app: Application) -> SocketAddr {
     address
 }
 
-/// Opens a game socket and joins, reading the welcome.
-async fn joined(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
+/// Opens a viewer socket, reading the welcome.
+async fn watching(address: SocketAddr) -> Socket {
     let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
-        .await
-        .unwrap();
-    socket
-        .send(Message::text(r#"{"type":"join","name":"Ferris"}"#))
         .await
         .unwrap();
     let welcome = socket.next().await.unwrap().unwrap();
@@ -382,13 +348,13 @@ async fn joined(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<tokio::ne
 }
 
 /// Opens a link session as the Gopherz server would.
-async fn link(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
+async fn link(address: SocketAddr) -> Socket {
     let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/link", None, Some(LINK_SECRET)))
         .await
         .unwrap();
     socket.next().await.unwrap().unwrap();
     socket
-        .send(Message::text(r#"{"type":"hello","protocol":1,"faction":"gopherz"}"#))
+        .send(Message::text(r#"{"type":"hello","protocol":2,"faction":"gopherz"}"#))
         .await
         .unwrap();
     socket
@@ -405,4 +371,29 @@ fn request(address: SocketAddr, path: &str, origin: Option<&str>, secret: Option
             .insert("authorization", format!("Bearer {secret}").parse().unwrap());
     }
     request
+}
+
+#[test]
+fn viewers_are_capped_per_address_and_in_total() {
+    let limits = Limits {
+        base_troops: 0,
+        max_troops: 5,
+        max_per_address: 2,
+        max_viewers: 3,
+    };
+    let game = Arc::new(Game::new(limits, Clock::system()).unwrap());
+    let (home, office, cafe): (IpAddr, IpAddr, IpAddr) = (
+        "10.0.0.1".parse().unwrap(),
+        "10.0.0.2".parse().unwrap(),
+        "10.0.0.3".parse().unwrap(),
+    );
+
+    let first = game.admit(home).unwrap();
+    let _second = game.admit(home).unwrap();
+    assert_eq!(game.admit(home).unwrap_err(), Refused::Address);
+    let _third = game.admit(office).unwrap();
+    assert_eq!(game.admit(cafe).unwrap_err(), Refused::Viewers);
+
+    drop(first);
+    assert!(game.admit(cafe).is_ok(), "a closed socket frees its place");
 }

@@ -11,7 +11,7 @@ use subtle::ConstantTimeEq;
 use crate::arena::Game;
 use crate::config::arena::Arena;
 
-/// Largest link message: a full tick of 128 players and 1024 events stays well under it.
+/// Largest link message: a full tick of 1024 troops and 4096 events stays well under it.
 const MAX_LINK_MESSAGE: usize = 1 << 20;
 
 /// Runs the arena link for the Gopherz server when it presents the shared secret.

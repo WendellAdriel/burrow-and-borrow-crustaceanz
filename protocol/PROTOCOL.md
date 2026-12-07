@@ -1,155 +1,165 @@
-# Burrow & Borrow protocol, version 1
+# Burrow & Borrow protocol, version 2
 
-This folder is the source of truth for every message between the client and the two servers, and between the two servers. The Gopherz (Go) and Crustaceanz (Rust) servers keep a copy of this folder, updated with `make protocol-sync`. Never edit those copies by hand.
+This folder is the source of truth for every message between the watch page and the two servers, and between the two servers. The Gopherz (Go) and Crustaceanz (Rust) servers keep a copy of this folder, updated with `make protocol-sync`. Never edit those copies by hand.
 
 - `PROTOCOL.md`: this document.
-- `map.json`: the arena, shared by both servers and the client.
+- `map.json`: the battlefield, shared by both servers and the client. `make map` in the client repo writes it from `scripts/generate-map.mjs`, which uses a fixed seed.
+- `tags.json`: the words troop tags are made of.
 - `vectors/*.json`: golden vectors. Every codec is tested against them. Regenerate them with `make vectors` in the client repo, which runs `scripts/generate-protocol-vectors.mjs`, an encoder kept separate from every codec.
+
+Version 2 turns the arena into a war people watch. Nobody plays. Each server runs its own faction's troops, a new battle starts every hour, and viewers add troops to either side.
 
 ## Connections
 
-| Connection                     | URL                                    | Who dials          |
-| ------------------------------ | -------------------------------------- | ------------------ |
-| Player to their faction server | `wss://<faction>.laravel.cloud/ws`     | The client         |
-| Server link                    | `wss://crustaceanz.laravel.cloud/link` | The Gopherz server |
+| Connection         | URL                                                             | Who dials         |
+| ------------------ | --------------------------------------------------------------- | ----------------- |
+| Viewer to a server | `wss://<faction>.laravel.cloud/ws`                              | The watch page    |
+| Server link        | `wss://crustaceanz.laravel.cloud/link`                          | Gopherz           |
+| Add a troop        | `POST https://<faction>.laravel.cloud/troops`                   | The watch page    |
+| Battle so far      | `GET https://<faction>.laravel.cloud/stats`                     | The watch page    |
+| Battle history     | `GET https://gopherz.laravel.cloud/battles` and `/battles/{id}` | The history pages |
 
-- A player connects only to the server of the faction they picked. Servers close a player socket that sends a message over 512 bytes, or that outruns its message budget (code 1008, `slow down`). The budget is a bucket of 200 data messages that refills at 60 a second, so a burst that queued up behind a stalled connection gets through while a flood does not. Pings, pongs and closes do not count. Clients send a new fire or special press after 10 ms and other changes at most 40 times a second. The first message must be a `join` text message, sent within 5 s.
-- Each IP address holds at most 20 player sockets on a server (`ARENA_MAX_PER_IP`). A server closes the next one with code 1013 and a reason a person can read.
+- Both servers see the whole battle: their own troops and the other side's from the link. A viewer watches through either one.
+- Servers accept viewer sockets and troop adds only from the client's Origin.
+- A server closes a viewer socket that sends a message over 512 bytes, or that outruns its message budget (code 1008, `slow down`). The budget is a bucket of 200 data messages that refills at 60 a second. Pings, pongs and closes do not count.
+- Each IP address holds at most 20 viewer sockets on a server (`ARENA_MAX_PER_IP`), and a server holds at most `WAR_MAX_VIEWERS` (500). A server closes the next one with code 1013 and a reason a person can read.
 - The link sends the shared `ARENA_LINK_SECRET` as a bearer token. Both sides open with a `hello` text message and drop the link when the `protocol` numbers differ.
-- The server sends the `welcome` text message with its `protocol` number. The client stops when it does not match its own.
+- The server sends `welcome` with its `protocol` number as soon as a viewer connects. The client stops when it does not match its own.
 - Binary messages carry no version byte. The version is agreed once per connection by `welcome` and `hello`, and changing any layout below means bumping it.
 
 ## Common rules
 
 - Every number is little-endian. Every binary message starts with a `u8` kind. Kinds are numbered per direction.
 - **Factions**: `0` is Gopherz, `1` is Crustaceanz. In JSON they are the strings `"gopherz"` and `"crustaceanz"`.
-- **IDs**: player and bullet IDs are `u32`. Each server allocates its own and sets the top bit (`0x80000000`) for Crustaceanz, so IDs never collide and `id >>> 31` is the faction. ID `0` is never used.
-- **Positions** are fixed point in sixteenths of a unit: `u16 = round(clamp(v, 0, 4095.9375) × 16)`. Decoded, a position is `u16 / 16`.
+- **IDs**: troop and bullet IDs are `u32`. Each server allocates its own and sets the top bit (`0x80000000`) for Crustaceanz, so IDs never collide and `id >>> 31` is the faction. ID `0` is never used, and means "nobody" where a message names a troop.
+- **Positions** are fixed point in eighths of a unit: `u16 = round(clamp(v, 0, 8191.875) × 8)`. Decoded, a position is `u16 / 8`.
 - **Angles** are radians in an `i16`: `units = round(angle × 32768 / π)`, then wrapped into `-32768..32767` modulo 65536, so `7` radians comes out as `7 - 2π`. Decoded, an angle is `units × π / 32768`, so `π` comes back as `-π`.
 - **Bad numbers**: encoders write `0` for a position that is NaN, and for an angle that is NaN, infinite, or so large that `angle × 32768 / π` is `2^62` or more.
 - **Rounding** is half away from zero in every language. JavaScript's `Math.round` rounds `-0.5` to `0`, so the client rounds the absolute value and restores the sign.
-- **Names** are UTF-8, at most 16 bytes. The server cleans a `join` name once: it trims spaces, cuts it to 16 bytes at a character boundary, and closes the socket with code 1008 and the reason `pick a name to play` when nothing is left or the cut name reads as a slur or profanity. The landing page requires a name, and the game page sends a link without one back to it. The filter uses the same word lists in every repo and sees through lookalikes such as `sh1t` and `n.a.z.i`: it lowercases the name, maps lookalikes to letters, drops other decimal digits in any script (`\p{Nd}`) and combining marks (`\p{M}`), splits words on anything that is not a letter (`\p{L}`), and joins runs of single letters. Every filter must pass `vectors/names.json`. Encoders apply the same cut, so they never split a character. Decoders reject longer names and invalid UTF-8.
-- **Bot names** are never sent in player records. A bot is `Gopher #n` or `Ferris #n`, where `n` is its ID without the faction bit.
+- **Tags**: every troop has a tag of an adjective and a noun from `tags.json`, such as `Brave Pincer`. The wire carries the two indices. The adjective comes from `adjectives` and the noun from the troop's faction list in `nouns`. Tags may repeat. In JSON a tag is the joined string, at most 16 bytes.
 - **Power-up kinds**: `1` speed, `2` rapid fire.
 
-## Player record
+## Troop record
 
-Shared by client frames and the link `tick`.
+Shared by viewer frames and the link `tick`. Always 14 bytes.
 
-| Field    | Type  | Notes                             |
-| -------- | ----- | --------------------------------- |
-| id       | u32   |                                   |
-| x, y     | u16   | position                          |
-| angle    | i16   | aim                               |
-| hp       | u8    | `0` means dead                    |
-| flags    | u8    | bits below                        |
-| name len | u8    | only when the `human` flag is set |
-| name     | bytes | only when the `human` flag is set |
+| Field     | Type | Notes                          |
+| --------- | ---- | ------------------------------ |
+| id        | u32  |                                |
+| x, y      | u16  | position                       |
+| angle     | i16  | aim                            |
+| hp        | u8   | `0` means dead                 |
+| flags     | u8   | bits below                     |
+| adjective | u8   | index into `adjectives`        |
+| noun      | u8   | index into the faction's nouns |
 
-Flags: bit 0 `human`, bit 1 `shield` (Borrow Checker), bit 2 `protected` (spawn protection), bit 3 `speed`, bit 4 `rapid`. Bots render slightly faded.
+Flags: bit 0 `reinforcement` (a viewer added it), bit 1 `shield` (Borrow Checker), bit 2 `protected` (spawn protection), bit 3 `speed`, bit 4 `rapid`. Decoders keep the byte as sent and act only on the bits they know.
 
-## Client to server
+## Viewer to server
 
-### `join` (text)
-
-```json
-{ "type": "join", "name": "Ada" }
-```
-
-### Input (binary, kind `1`, exactly 7 bytes)
-
-| Field      | Type | Notes                                                                                |
-| ---------- | ---- | ------------------------------------------------------------------------------------ |
-| kind       | u8   | `1`                                                                                  |
-| buttons    | u8   | bit 0 fire, bit 1 special. Other bits are ignored.                                   |
-| move angle | i16  | direction to walk                                                                    |
-| move power | u8   | `0` stands still, `255` is full speed. The client clamps and rounds into this range. |
-| aim angle  | i16  | direction to shoot                                                                   |
-
-Keyboards send power `0` or `255`. A touch joystick sends anything in between. The client sends input when it changes and at least every 100 ms, which also keeps the socket open through Cloud's 20 s idle timeout, but no more than 40 times a second.
-
-### `ping` (text)
+### `view` (text)
 
 ```json
-{ "type": "ping" }
+{ "type": "view", "x": 3200, "y": 1800, "w": 1600, "h": 900 }
 ```
 
-The client times its round trip once a second, with at most one ping waiting. The server answers with `pong` right after its next frame, so the round trip includes the wait for the step, as input does. The client uses it to predict its own player: it moves them locally at once and compares each frame's position with where it predicted them one round trip earlier. A server that does not know `ping` ignores it, and the client then draws its player from frames alone.
+The part of the map the viewer sees, in world units: the top left corner and the size. The server sends troops and bullets inside it plus a 200-unit margin, and treats a view over 4000 × 2500 as that size around its center. Until the first `view`, it uses 1600 × 900 around the map's center. The client sends `view` when the camera moves, at most 10 times a second, and at least every 10 s, which keeps the socket open through Cloud's 20 s idle timeout.
 
-## Server to client
+## Server to viewer
 
-### Frame (binary, kind `1`, 20 per second)
+### Frame (binary, kind `1`, 10 per second)
 
-Header:
+| Field          | Type | Notes                                        |
+| -------------- | ---- | -------------------------------------------- |
+| kind           | u8   | `1`                                          |
+| tick           | u32  | the server's step                            |
+| flags          | u8   | bit 0 `linkUp`: the other faction is visible |
+| ace            | u32  | the Ace's ID, `0` for none                   |
+| veteran        | u32  | the Veteran's ID, `0` for none               |
+| troop count    | u16  | `0..600`                                     |
+| bullet count   | u16  | `0..1024`                                    |
+| power-up count | u8   | `0..48`                                      |
 
-| Field          | Type | Notes                                                         |
-| -------------- | ---- | ------------------------------------------------------------- |
-| kind           | u8   | `1`                                                           |
-| tick           | u32  |                                                               |
-| flags          | u8   | bit 0 `linkUp`: the other faction is visible                  |
-| special        | u8   | tenths of a second until the special is ready, `0` when ready |
-| respawn        | u8   | tenths of a second until respawn, `0` when alive              |
-| score          | u32  | the receiving player's points                                 |
-| player count   | u16  | `1..96`                                                       |
-| bullet count   | u16  | `0..256`                                                      |
-| power-up count | u8   | `0..16`                                                       |
+Then the troops (troop records), bullets, and power-ups inside the view.
 
-Then the players (player records), bullets, and power-ups.
-
-- The first player is always the receiving player, alive or dead. A dead player keeps their last position, so the camera stays put.
-- Players of both factions share the list. The faction comes from the ID's top bit.
 - Bullet: `u16 x`, `u16 y`, `i16 angle`, `u8 faction`.
 - Power-up: `u8 id`, `u8 kind`, `u16 x`, `u16 y`. Only power-ups waiting to be picked up are sent.
-- Encoders send at most 96 players, 256 bullets, and 16 power-ups, dropping the rest. Servers list players and bullets nearest to the receiving player first, so the ones dropped are the farthest. Decoders reject frames over these caps and frames with no players.
+- Encoders send at most 600 troops, 1024 bullets, and 48 power-ups, dropping the rest. Servers list troops and bullets nearest the view's center first, so the ones dropped are at the edges. Decoders reject frames over these caps.
+- The Ace and the Veteran may be outside the view, or dead. The client marks them when they are in the frame.
+
+### Minimap (binary, kind `2`, once a second)
+
+| Field       | Type | Notes               |
+| ----------- | ---- | ------------------- |
+| kind        | u8   | `2`                 |
+| troop count | u16  | `0..2048`           |
+| troops      |      | 3 bytes each, below |
+
+Each troop alive on either side: `u8 x`, `u8 y`, `u8 faction`. `x` and `y` are cells of 32 units, `min(floor(max(v, 0) / 32), 255)`, so a troop at 3210 is in cell 100. NaN is cell 0. Decoded, the vectors keep the cells. Encoders drop troops over the cap, and decoders reject a count over it.
 
 ### Text messages
 
 ```json
-{ "type": "welcome", "protocol": 1, "id": 7, "faction": "gopherz", "name": "Ada" }
-{ "type": "death", "killer": "Ferris #3", "killerFaction": "crustaceanz" }
-{ "type": "scores", "factions": { "gopherz": { "score": 120, "players": 21, "humans": 1 }, "crustaceanz": { ... } }, "top": [{ "name": "Ada", "faction": "gopherz", "score": 31, "bot": false }] }
-{ "type": "meter", "gopherz": { ...meter }, "crustaceanz": { ...meter }, "linkRttMillis": 44.5 }
-{ "type": "pong" }
+{ "type": "welcome", "protocol": 2, "server": "gopherz" }
+{ "type": "battle", ...battle }
 ```
 
-- `scores` is sent once a second. `top` holds at most 10 players, highest score first.
-- `meter` is sent once a second. When the link is down, the other faction's meter and `linkRttMillis` are left out.
-- A meter: `{ "runtime": "go1.27.4", "rssBytes": 41943040, "cpuPercent": 12.5, "stepMicros": 85.25, "tasks": 64, "bytesPerSecond": 180000, "players": 23 }`. `tasks` counts goroutines on Gopherz and Tokio tasks on Crustaceanz.
+`battle` is sent once a second. It is the battle so far, described in [Battle](#battle).
 
 ## Server link
 
 ### `tick` (binary, kind `16`, 20 per second each way)
 
-| Field        | Type | Notes                                |
-| ------------ | ---- | ------------------------------------ |
-| kind         | u8   | `16`                                 |
-| tick         | u32  | the sender's tick                    |
-| player count | u16  | `0..128`, the sender's whole faction |
-| players      |      | player records                       |
-| event count  | u16  | `0..1024`                            |
-| events       |      | `u8 type` and the payload below      |
+| Field       | Type | Notes                                          |
+| ----------- | ---- | ---------------------------------------------- |
+| kind        | u8   | `16`                                           |
+| tick        | u32  | the sender's step                              |
+| troop count | u16  | `0..1024`, every troop of the sender's faction |
+| troops      |      | troop records                                  |
+| event count | u16  | `0..4096`                                      |
+| events      |      | `u8 type` and the payload below                |
 
 | Event     | Type | Payload                                                        | Sent by               |
 | --------- | ---- | -------------------------------------------------------------- | --------------------- |
 | `bullet`  | 1    | `u32 bulletId`, `u32 shooterId`, `u16 x`, `u16 y`, `i16 angle` | the shooter's server  |
-| `special` | 2    | `u32 playerId`                                                 | the player's server   |
-| `claim`   | 3    | `u8 powerUpId`, `u32 playerId`                                 | the claimant's server |
-| `pickup`  | 4    | `u8 powerUpId`, `u32 playerId`                                 | the power-up's owner  |
+| `special` | 2    | `u32 troopId`                                                  | the troop's server    |
+| `claim`   | 3    | `u8 powerUpId`, `u32 troopId`                                  | the claimant's server |
+| `pickup`  | 4    | `u8 powerUpId`, `u32 troopId`                                  | the power-up's owner  |
 | `spawn`   | 5    | `u8 powerUpId`                                                 | the power-up's owner  |
 | `hit`     | 6    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                | the victim's server   |
-| `kill`    | 7    | `u32 shooterId`, `u32 victimId`                                | the victim's server   |
+| `kill`    | 7    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                | the victim's server   |
 
-Every tick lists every player of the sender's faction, so a player missing from a tick has left. A faction never has more than 128 players. A sender holds events over the cap for its next tick rather than dropping them. Encoders skip events of an unknown type. Decoders reject a tick over the caps, an unknown event type, or trailing bytes.
+Every tick lists every troop of the sender's faction, alive or dead this step, so a troop missing from a tick is gone. A sender holds events over the cap for its next tick rather than dropping them. Encoders skip events of an unknown type. Decoders reject a tick over the caps, an unknown event type, or trailing bytes.
 
 ### Text messages
 
 ```json
-{ "type": "hello", "protocol": 1, "faction": "gopherz" }
-{ "type": "scores", "players": [{ "id": 7, "name": "Ada", "score": 31, "bot": false }] }
-{ "type": "meter", "meter": { ...meter } }
+{ "type": "hello", "protocol": 2, "faction": "gopherz" }
+{ "type": "stats", "battle": 1796659200, "process": "4f1c9a2e", "final": false, ...faction stats }
 ```
 
-`scores` and `meter` are sent once a second and cover the sender's faction.
+`stats` is sent once a second and covers the sender's faction in the battle named by `battle`:
+
+```json
+{
+    "type": "stats",
+    "battle": 1796659200,
+    "process": "4f1c9a2e",
+    "final": false,
+    "totals": { ...totals },
+    "ace": { "id": 12, "tag": "Brave Gopher", "faction": "gopherz", "kills": 9, "at": 1290.5 },
+    "veteran": { "id": 31, "tag": "Calm Digger", "faction": "gopherz", "seconds": 812.25 },
+    "viewers": 4,
+    "meter": { ...meter },
+    "runtime": { ...runtime },
+    "lead": { "changes": 3, "biggest": { "faction": "gopherz", "kills": 9 } }
+}
+```
+
+- `ace` and `veteran` are the sender's best, or `null`. The receiver keeps the better of both sides.
+- `process` names the sender's running process. It changes when the server restarts.
+- `final` is `true` on the one `stats` a server sends for a battle right after it ends, before resetting.
+- `lead` is sent only by Gopherz, which counts lead changes for both servers. Crustaceanz leaves it out.
 
 - **Sessions**: a server keeps one link session. A new session replaces the old one. The first message each way must be `hello` within 5 s, from the other faction, with the same `protocol`. Otherwise the link closes with code 1008.
 - **Round trip**: each side sends a WebSocket ping once a second and reports the latest round trip as `linkRttMillis`.
@@ -157,37 +167,105 @@ Every tick lists every player of the sender's faction, so a player missing from 
 - **Back-pressure**: a sender that can't hand a tick to a peer that is 64 messages behind drops the link, and the reconnect resynchronizes both sides.
 - **Reconnect**: the dialer retries after 1 s, doubling up to 10 s, and starts again at 1 s after a session that lasted 10 s.
 
-## Stats
+## Battle
 
-`GET /stats` on either server returns the shared arena as JSON, with `Access-Control-Allow-Origin` set to the client's origin. The landing page shows it. It refreshes once a second.
+The `battle` message, `GET /stats` (the same object without `type`), and saved battles share these fields:
 
 ```json
 {
+    "id": 1796659200,
+    "startedAt": "2026-12-07T16:00:00Z",
+    "endsAt": "2026-12-07T17:00:00Z",
     "linkUp": true,
     "linkRttMillis": 37.1,
-    "factions": { "gopherz": { "score": 120, "players": 21, "humans": 1 }, "crustaceanz": { ... } },
+    "averageLinkRttMillis": 38.4,
+    "viewers": 12,
+    "leadChanges": 3,
+    "biggestLead": { "faction": "gopherz", "kills": 9 },
+    "factions": { "gopherz": { ...totals }, "crustaceanz": { ...totals } },
+    "ace": { ...ace },
+    "veteran": { ...veteran },
+    "runtime": { "gopherz": { ...runtime }, "crustaceanz": { ...runtime } },
     "meters": { "gopherz": { ...meter }, "crustaceanz": { ...meter } }
 }
 ```
 
-While the link is down, `linkRttMillis` and the other faction's meter are left out, and the other faction's score counts as zero.
+- `id` is the battle's start in Unix seconds. Battles start on the hour in UTC.
+- While the link is down, `linkRttMillis` and the other faction's `meter` are left out, and its `totals` and `runtime` stay as they were last heard. `biggestLead`, `ace` and `veteran` are `null` until there is one.
 
-## Hall of fame
-
-`GET /leaderboard` on the Gopherz server returns the 10 best session scores of named players on both factions, best first, with the same `Access-Control-Allow-Origin` as `/stats`. Bots never appear. Each name keeps its best score per faction. An empty board is an empty list. The landing page shows it and refreshes every 15 s.
+Totals for one faction:
 
 ```json
-{ "top": [{ "name": "Ada", "faction": "gopherz", "score": 90 }] }
+{
+    "alive": 20,
+    "peakAlive": 34,
+    "fielded": 52,
+    "reinforcements": 12,
+    "kills": 30,
+    "deaths": 32,
+    "shots": 900,
+    "hits": 210,
+    "specials": 14,
+    "specialEffect": 6,
+    "powerUps": 5,
+    "averageLifespanSeconds": 42.5
+}
 ```
 
-## Game rules on the wire
+- `fielded` counts every troop that took the field, base and reinforcement. `reinforcements` counts the ones viewers added.
+- `kills` are the faction's troops' kills, and the winner has more. Equal kills are a draw.
+- `hits` count bullets that hit an enemy, so accuracy is `hits / shots`.
+- `specialEffect` is Goroutine Burst kills for Gopherz and Borrow Checker blocks for Crustaceanz.
+- `averageLifespanSeconds` is over the faction's troops that died, `0` until one does.
 
-- **Mirrors**: each server keeps the other faction's players from the latest `tick` and draws them in frames. It never moves, damages, or scores them itself.
-- **Headcount**: bots keep each side at `max(20, humans on either side)`, so a popular faction gets bot opponents to match. Humans count from the `human` flag in each side's records.
+Runtime for one server over the battle:
+
+```json
+{
+    "runtime": "go1.27.4",
+    "peakRssBytes": 52428800,
+    "averageCpuPercent": 14.5,
+    "peakCpuPercent": 31,
+    "averageStepMicros": 310.5,
+    "peakStepMicros": 1280,
+    "peakTasks": 260,
+    "peakTroops": 180
+}
+```
+
+A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes": 41943040, "cpuPercent": 12.5, "stepMicros": 85.25, "tasks": 64, "bytesPerSecond": 180000, "troops": 23, "viewers": 3 }`. `tasks` counts goroutines on Gopherz and Tokio tasks on Crustaceanz.
+
+- **Ace**: the troop with the most kills in the battle, on either side. `at` is the second of the battle it reached that count, and the earlier one wins a tie.
+- **Veteran**: the troop that stayed alive the longest in the battle, living or dead. `seconds` is that life so far.
+- **Lead change**: the faction ahead on kills changes. Being level is not a lead, so ahead, level, then ahead again for the same faction is no change. `biggestLead` is the widest gap in kills and who held it.
+
+## Adding troops
+
+`POST /troops` on a faction's server adds one troop to that faction. It needs no body, which keeps it a simple request with no CORS preflight, and answers with the client's `Access-Control-Allow-Origin`.
+
+| Status | Body                                                                                            | Meaning                                  |
+| ------ | ----------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 201    | `{ "id": 2147483693, "tag": "Brave Pincer", "faction": "crustaceanz", "x": 7700.5, "y": 2410 }` | added, here is where it starts           |
+| 429    | `{ "message": "...", "retryAfterMillis": 400 }`                                                 | one add per second per IP on each server |
+| 409    | `{ "message": "..." }`                                                                          | the faction is at its cap                |
+| 403    |                                                                                                 | another Origin                           |
+
+## Rules on the wire
+
+- **Troops**: every troop is a bot. Each side keeps at least 20 troops alive (base troops). Viewers add reinforcements while the side has fewer than `WAR_MAX_TROOPS` (200) alive. A troop that dies is gone for the battle. A side that drops under 20 alive gets new base troops at once. New troops start in their faction's spawn zone with 2 s of spawn protection.
+- **Battles**: a battle runs from one UTC hour to the next. At the hour each server sends its `final` stats, removes every troop, resets its totals, and spawns 20 new troops.
+- **Mirrors**: each server keeps the other faction's troops from the latest `tick` and shows them in frames. It never moves, damages, or credits them itself.
 - **Bullets** fly in a straight line at 900 units/s for 900 units from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.
-- **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected player is never hit. The shooter's server removes the bullet and awards +1 per `hit` and +10 per `kill`. A server shows the other faction's bullets from `bullet` events and flies them on the shared map, so it can decide their hits on its own players.
-- **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz owns odd IDs. A player touching another server's power-up makes their server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the player.
+- **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected troop is never hit, and the bullet flies on. The shooter's server removes the bullet and counts the hit and the kill.
+- **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz odd IDs, each on its own half of the map. A troop touching another server's power-up makes its server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the troop.
 - **Specials** have a 15 s cooldown. Goroutine Burst fires 12 bullets in a circle, each sent as a `bullet` event after a `special` event. Borrow Checker sets the `shield` flag for 2 s.
-- **Link loss**: each side keeps its own faction playing against its bots, clears `linkUp`, and forgets the other side's players, bullets, and power-ups.
+- **Link loss**: each side keeps its war going against nobody, clears `linkUp`, and forgets the other side's troops, bullets, and power-ups.
 - **Link open**: every time the link opens, including the first time, both sides send `hello`, then a `spawn` for every power-up of theirs waiting to be picked up in their first `tick`.
 - **Link auth**: the dialer sends `ARENA_LINK_SECRET` as a bearer token over TLS. Gopherz always dials, set by `PEER_URL`.
+
+## Battle history
+
+Gopherz saves every finished battle. Both answers carry the client's `Access-Control-Allow-Origin`.
+
+- `GET /battles?page=n` lists finished battles newest first, 20 a page: `{ "battles": [{ "id", "startedAt", "endedAt", "winner", "kills": { "gopherz", "crustaceanz" }, "partial" }], "page": 1, "more": true }`. `winner` is `"gopherz"`, `"crustaceanz"` or `"draw"`.
+- `GET /battles/{id}` returns one finished battle: the list fields plus `stats`, the [Battle](#battle) object at its end, and `timeline`, one point a minute: `{ "minute": 0, "kills": { "gopherz", "crustaceanz" }, "alive": { ... }, "rssBytes": { ... } }`. An unknown ID answers 404.

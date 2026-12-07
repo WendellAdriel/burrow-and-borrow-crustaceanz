@@ -1,13 +1,14 @@
 //! What this server knows about the Gopherz side while the link is up, and the rules for the
-//! events the two servers trade. The arena's lock guards it.
+//! events the two servers trade. The world's lock guards it.
 
 use std::collections::HashMap;
 
-use super::engine::{
-    HIT_POINTS, KILL_POINTS, PLAYER_RADIUS, POWER_UP_RADIUS, POWER_UP_RESPAWN, Shot, Spot, World, apply, reached,
-};
+use super::engine::{POWER_UP_RADIUS, POWER_UP_RESPAWN, Shot, Spot, TROOP_RADIUS, World, apply, reached};
 use super::link::MAX_LINK_EVENTS;
-use super::{CRUSTACEAN_BIT, Event, FLAG_HUMAN, LinkScore, LinkTick, Meter, Player, encode_link_tick};
+use super::{
+    Ace, Battle, CRUSTACEAN_BIT, Event, LinkStats, LinkTick, Meter, PerFaction, Reported, Troop, Veteran,
+    encode_link_tick,
+};
 
 /// How long a claim waits for the owner's pickup before it counts as refused.
 const CLAIM_TIMEOUT: f64 = 1.0;
@@ -16,13 +17,14 @@ const CLAIM_TIMEOUT: f64 = 1.0;
 pub(super) struct Peer {
     /// The live link session's number, `None` while the link is down.
     pub(super) session: Option<u64>,
-    pub(super) players: HashMap<u32, Player>,
+    pub(super) troops: HashMap<u32, Troop>,
     /// The Gopherz-owned power-ups: the even IDs.
     pub(super) power_ups: Vec<Spot>,
     claims: HashMap<u8, f64>,
     pub(super) outbox: Vec<Event>,
-    pub(super) meter: Option<Meter>,
-    pub(super) scores: Vec<LinkScore>,
+    /// Gopherz's latest report on the running battle. It outlives a dropped link, so the battle
+    /// keeps the totals last heard.
+    pub(super) stats: Option<LinkStats>,
     pub(super) rtt_millis: Option<f64>,
 }
 
@@ -71,14 +73,13 @@ impl World {
         }
     }
 
-    /// Clears the other side's players, bullets, power-ups, and numbers.
+    /// Clears the other side's troops, bullets, power-ups, and link numbers.
     pub(super) fn forget(&mut self) {
         let peer = &mut self.peer;
-        peer.players.clear();
+        peer.troops.clear();
         peer.claims.clear();
         peer.outbox.clear();
-        (peer.meter, peer.rtt_millis) = (None, None);
-        peer.scores.clear();
+        peer.rtt_millis = None;
         for spot in &mut peer.power_ups {
             spot.waiting = false;
         }
@@ -91,7 +92,7 @@ impl World {
         let sent = self.peer.outbox.len().min(MAX_LINK_EVENTS);
         let tick = LinkTick {
             tick: self.tick,
-            players: self.players.values().map(|fighter| fighter.record(self.now)).collect(),
+            troops: self.troops.values().map(|troop| troop.record(self.now)).collect(),
             events: self.peer.outbox.drain(..sent).collect(),
         };
         let mut buf = Vec::new();
@@ -102,11 +103,11 @@ impl World {
 
     /// Applies the other side's tick.
     pub(super) fn receive(&mut self, tick: LinkTick) {
-        self.peer.players = tick
-            .players
+        self.peer.troops = tick
+            .troops
             .into_iter()
-            .filter(|player| player.id & CRUSTACEAN_BIT == 0)
-            .map(|player| (player.id, player))
+            .filter(|troop| troop.id & CRUSTACEAN_BIT == 0)
+            .map(|troop| (troop.id, troop))
             .collect();
 
         for event in tick.events {
@@ -125,9 +126,10 @@ impl World {
                     y,
                     angle,
                     traveled: 0.0,
+                    blocked: Vec::new(),
                 }),
-                Event::Claim { power_up_id, player_id } => self.grant(power_up_id, player_id),
-                Event::Pickup { power_up_id, player_id } => self.picked_up(power_up_id, player_id),
+                Event::Claim { power_up_id, troop_id } => self.grant(power_up_id, troop_id),
+                Event::Pickup { power_up_id, troop_id } => self.picked_up(power_up_id, troop_id),
                 Event::Spawn { power_up_id } => {
                     if let Some(spot) = self.peer.power_ups.iter_mut().find(|spot| spot.id == power_up_id) {
                         spot.waiting = true;
@@ -135,24 +137,18 @@ impl World {
                 }
                 Event::Hit {
                     bullet_id, shooter_id, ..
-                } => {
+                } if self.battle.tallies.contains_key(&shooter_id) => {
+                    self.battle.totals.hits += 1;
                     self.bullets.list.retain(|shot| shot.id != bullet_id);
-                    self.award(shooter_id, HIT_POINTS);
                 }
-                Event::Kill { shooter_id, .. } => self.award(shooter_id, KILL_POINTS),
-                Event::Bullet { .. } | Event::Special { .. } => {}
+                Event::Kill { shooter_id, .. } => self.scored(shooter_id),
+                Event::Bullet { .. } | Event::Hit { .. } | Event::Special { .. } => {}
             }
         }
     }
 
-    pub(super) fn award(&mut self, shooter: u32, points: u32) {
-        if let Some(fighter) = self.players.get_mut(&shooter) {
-            fighter.score += points;
-        }
-    }
-
     /// Hands one of our power-ups to the first Gopher that claims it.
-    fn grant(&mut self, power_up_id: u8, player_id: u32) {
+    fn grant(&mut self, power_up_id: u8, troop_id: u32) {
         let now = self.now;
         let Some(spot) = self
             .power_ups
@@ -163,38 +159,37 @@ impl World {
         };
         spot.waiting = false;
         spot.respawn_at = now + POWER_UP_RESPAWN;
-        self.emit(Event::Pickup { power_up_id, player_id });
+        self.emit(Event::Pickup { power_up_id, troop_id });
     }
 
     /// Applies the owner's answer to a claim: the effect when it was ours, nothing otherwise.
-    fn picked_up(&mut self, power_up_id: u8, player_id: u32) {
+    fn picked_up(&mut self, power_up_id: u8, troop_id: u32) {
         let Some(spot) = self.peer.power_ups.iter_mut().find(|spot| spot.id == power_up_id) else {
             return;
         };
         spot.waiting = false;
         let kind = spot.kind;
         self.peer.claims.remove(&power_up_id);
-        let now = self.now;
-        if let Some(fighter) = self.players.get_mut(&player_id).filter(|fighter| fighter.alive) {
-            apply(fighter, kind, now);
+        if let Some(troop) = self.troops.get_mut(&troop_id).filter(|troop| troop.alive) {
+            apply(troop, kind, self.now, &mut self.battle.totals);
         }
     }
 
-    /// Asks the owner for the Gopherz power-ups our humans stand on, once each until it answers,
+    /// Asks the owner for the Gopherz power-ups our troops stand on, once each until it answers,
     /// and treats claims left unanswered for `CLAIM_TIMEOUT` as refused.
     pub(super) fn claim_peer_power_ups(&mut self) {
         let now = self.now;
         self.peer.claims.retain(|_, deadline| !reached(now, *deadline));
 
         let mut claims = Vec::new();
-        for fighter in self.players.values().filter(|fighter| fighter.alive && !fighter.bot) {
+        for troop in self.troops.values().filter(|troop| troop.alive) {
             for spot in &self.peer.power_ups {
-                let touching = (fighter.x - spot.x).hypot(fighter.y - spot.y) <= PLAYER_RADIUS + POWER_UP_RADIUS;
+                let touching = (troop.x - spot.x).hypot(troop.y - spot.y) <= TROOP_RADIUS + POWER_UP_RADIUS;
                 if spot.waiting && touching && !self.peer.claims.contains_key(&spot.id) {
                     self.peer.claims.insert(spot.id, now + CLAIM_TIMEOUT);
                     claims.push(Event::Claim {
                         power_up_id: spot.id,
-                        player_id: fighter.id,
+                        troop_id: troop.id,
                     });
                 }
             }
@@ -204,25 +199,108 @@ impl World {
         }
     }
 
-    /// Every Crustacean's score for the peer.
-    pub(super) fn link_scores(&self) -> Vec<LinkScore> {
-        self.players
-            .values()
-            .map(|fighter| LinkScore {
-                id: fighter.id,
-                name: self.name_of(fighter.id),
-                score: fighter.score,
-                bot: fighter.bot,
-            })
-            .collect()
+    /// Keeps the peer's latest stats. Stats for another battle than ours are stale and ignored.
+    pub(super) fn peer_stats(&mut self, stats: LinkStats) {
+        if stats.battle == self.battle.id {
+            self.peer.stats = Some(stats);
+        }
     }
 
-    /// Counts the humans on the other side from their records' flags.
-    pub(super) fn remote_humans(&self) -> usize {
-        self.peer
-            .players
-            .values()
-            .filter(|player| player.flags & FLAG_HUMAN != 0)
-            .count()
+    /// Our faction's battle so far, for the peer. Gopherz counts the lead, so it is left out.
+    pub(super) fn link_stats(&self, r#final: bool, meter: Meter) -> LinkStats {
+        let mut totals = self.battle.totals.clone();
+        totals.alive = count(self.alive());
+
+        LinkStats {
+            battle: self.battle.id,
+            process: self.process.clone(),
+            r#final,
+            totals,
+            ace: self.battle.ace.clone(),
+            veteran: self.battle.veteran.clone(),
+            viewers: count(self.viewers),
+            meter,
+            runtime: self.battle.runtime.clone(),
+            lead: None,
+        }
     }
+
+    /// The battle so far on both sides, with our latest `meter`.
+    pub(super) fn merged(&self, meter: Option<Meter>) -> Battle {
+        let battle = &self.battle;
+        let mut ours = battle.totals.clone();
+        ours.alive = count(self.alive());
+        let mut merged = Battle {
+            id: battle.id,
+            started_at: battle.started_at(),
+            ends_at: battle.ends_at(),
+            link_up: self.linked(),
+            link_rtt_millis: self.peer.rtt_millis.filter(|_| self.linked()),
+            average_link_rtt_millis: if battle.rtt_samples > 0 {
+                battle.rtt_sum / f64::from(battle.rtt_samples)
+            } else {
+                0.0
+            },
+            viewers: count(self.viewers),
+            lead_changes: 0,
+            biggest_lead: None,
+            factions: PerFaction {
+                gopherz: Default::default(),
+                crustaceanz: ours,
+            },
+            ace: battle.ace.clone(),
+            veteran: battle.veteran.clone(),
+            runtime: Reported {
+                gopherz: None,
+                crustaceanz: Some(battle.runtime.clone()),
+            },
+            meters: Reported {
+                gopherz: None,
+                crustaceanz: meter,
+            },
+        };
+
+        let Some(theirs) = &self.peer.stats else {
+            return merged;
+        };
+        merged.factions.gopherz = theirs.totals.clone();
+        merged.runtime.gopherz = Some(theirs.runtime.clone());
+        merged.viewers += theirs.viewers;
+        merged.ace = better_ace(merged.ace, theirs.ace.clone());
+        merged.veteran = better_veteran(merged.veteran, theirs.veteran.clone());
+        if let Some(lead) = &theirs.lead {
+            merged.lead_changes = lead.changes;
+            merged.biggest_lead.clone_from(&lead.biggest);
+        }
+        if self.linked() {
+            merged.meters.gopherz = Some(theirs.meter.clone());
+        }
+
+        merged
+    }
+}
+
+/// Keeps the Ace with more kills, or the one that got there first.
+fn better_ace(ours: Option<Ace>, theirs: Option<Ace>) -> Option<Ace> {
+    match (ours, theirs) {
+        (Some(ours), Some(theirs))
+            if theirs.kills > ours.kills || (theirs.kills == ours.kills && theirs.at < ours.at) =>
+        {
+            Some(theirs)
+        }
+        (Some(ours), _) => Some(ours),
+        (None, theirs) => theirs,
+    }
+}
+
+fn better_veteran(ours: Option<Veteran>, theirs: Option<Veteran>) -> Option<Veteran> {
+    match (ours, theirs) {
+        (Some(ours), Some(theirs)) if theirs.seconds > ours.seconds => Some(theirs),
+        (Some(ours), _) => Some(ours),
+        (None, theirs) => theirs,
+    }
+}
+
+pub(super) fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }

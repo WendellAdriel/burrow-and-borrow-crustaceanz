@@ -2,7 +2,7 @@ use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
 
-use crate::arena::{Game, Limits, TICK_RATE};
+use crate::arena::{Clock, Game, Limits, TICK_RATE};
 use crate::config::arena::Arena;
 use crate::routes;
 
@@ -15,12 +15,13 @@ pub fn configure() -> ApplicationBuilder {
             app.singleton(async |app| {
                 let arena = app.config().section::<Arena>();
                 let limits = Limits {
-                    bots_per_side: arena.bots_per_side,
-                    max_players: arena.max_players,
+                    base_troops: arena.base_troops,
+                    max_troops: arena.max_troops,
                     max_per_address: arena.max_per_address,
+                    max_viewers: arena.max_viewers,
                 };
 
-                Ok(Game::new(limits)?)
+                Ok(Game::new(limits, Clock::system())?)
             });
         })
         .with_ticks(|ticks, _| {

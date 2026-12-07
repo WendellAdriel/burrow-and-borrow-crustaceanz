@@ -52,6 +52,11 @@ pub struct Map {
     pub spawns: Spawns,
     pub obstacles: Vec<Obstacle>,
     pub power_ups: Vec<PowerUpSpot>,
+    #[serde(skip)]
+    pub(super) cols: usize,
+    /// For every grid square, the obstacles that overlap it.
+    #[serde(skip)]
+    pub(super) cells: Vec<Vec<usize>>,
 }
 
 impl Map {
@@ -61,6 +66,9 @@ impl Map {
     ///
     /// Returns an error when the map file does not match this layout.
     pub fn load() -> serde_json::Result<Self> {
-        serde_json::from_str(MAP_JSON)
+        let mut map: Self = serde_json::from_str(MAP_JSON)?;
+        map.index();
+
+        Ok(map)
     }
 }

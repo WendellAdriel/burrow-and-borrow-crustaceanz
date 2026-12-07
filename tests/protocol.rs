@@ -1,8 +1,8 @@
 use std::fmt::Write;
 
 use app::arena::{
-    ClientMessage, Event, Frame, Input, LinkMessage, LinkTick, Map, Obstacle, Player, Rect, ServerMessage,
-    decode_input, decode_link_tick, encode_frame, encode_link_tick,
+    Battle, Dot, Event, Faction, Frame, LinkMessage, LinkTick, Map, Obstacle, Rect, ServerMessage, Troop,
+    ViewerMessage, decode_link_tick, encode_frame, encode_link_tick, encode_minimap, tag,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,7 +20,7 @@ struct Vectors<T> {
 #[serde(bound = "T: DeserializeOwned")]
 struct Case<T> {
     name: String,
-    value: Option<Value>,
+    value: Value,
     decoded: T,
     hex: String,
 }
@@ -33,9 +33,41 @@ struct Invalid {
 
 #[derive(Deserialize)]
 struct TextVectors {
-    client: Vec<Value>,
+    viewer: Vec<Value>,
     server: Vec<Value>,
     link: Vec<Value>,
+    stats: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct Minimap {
+    troops: Vec<VectorDot>,
+}
+
+/// A minimap dot in the vector files, where `null` stands for NaN, as JSON has no NaN.
+#[derive(Deserialize)]
+struct VectorDot {
+    x: Option<f64>,
+    y: Option<f64>,
+    faction: u8,
+}
+
+impl VectorDot {
+    fn dot(&self) -> Dot {
+        Dot {
+            x: self.x.unwrap_or(f64::NAN),
+            y: self.y.unwrap_or(f64::NAN),
+            faction: self.faction,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TagCase {
+    faction: Faction,
+    adjective: u8,
+    noun: u8,
+    tag: String,
 }
 
 fn load<T: DeserializeOwned>(file: &str) -> T {
@@ -44,10 +76,6 @@ fn load<T: DeserializeOwned>(file: &str) -> T {
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path}: {error} (run make protocol-sync)"));
 
     serde_json::from_str(&data).unwrap()
-}
-
-fn value_of<T: DeserializeOwned>(value: Option<Value>) -> T {
-    serde_json::from_value(value.expect("vector has a value")).unwrap()
 }
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -68,25 +96,32 @@ fn hex(bytes: &[u8]) -> String {
 fn frames_encode_to_the_golden_bytes() {
     for case in load::<Vectors<Frame>>("frame.json").cases {
         let mut buf = Vec::new();
-        encode_frame(&mut buf, &value_of::<Frame>(case.value));
+        encode_frame(&mut buf, &serde_json::from_value::<Frame>(case.value).unwrap());
 
         assert_eq!(hex(&buf), case.hex, "{}", case.name);
     }
 }
 
 #[test]
-fn inputs_decode_from_the_golden_bytes() {
-    let vectors = load::<Vectors<Input>>("input.json");
+fn minimaps_encode_to_the_golden_bytes() {
+    for case in load::<Vectors<Minimap>>("minimap.json").cases {
+        let mut buf = Vec::new();
+        let minimap = serde_json::from_value::<Minimap>(case.value).unwrap();
+        encode_minimap(&mut buf, &minimap.troops.iter().map(VectorDot::dot).collect::<Vec<_>>());
 
-    for case in vectors.cases {
-        assert_eq!(decode_input(&bytes(&case.hex)).unwrap(), case.decoded, "{}", case.name);
+        assert_eq!(hex(&buf), case.hex, "{}", case.name);
     }
-    for case in vectors.invalid {
-        assert!(
-            decode_input(&bytes(&case.hex)).is_err(),
-            "decoded invalid input: {}",
-            case.name
-        );
+}
+
+#[test]
+fn tags_read_the_shared_words() {
+    #[derive(Deserialize)]
+    struct Tags {
+        cases: Vec<TagCase>,
+    }
+
+    for case in load::<Tags>("tags.json").cases {
+        assert_eq!(tag(case.faction, case.adjective, case.noun), case.tag);
     }
 }
 
@@ -96,7 +131,7 @@ fn link_ticks_round_trip_the_golden_bytes() {
 
     for case in vectors.cases {
         let mut buf = Vec::new();
-        encode_link_tick(&mut buf, &value_of::<LinkTick>(case.value));
+        encode_link_tick(&mut buf, &serde_json::from_value::<LinkTick>(case.value).unwrap());
 
         assert_eq!(hex(&buf), case.hex, "{}", case.name);
         assert_eq!(decode_link_tick(&buf).unwrap(), case.decoded, "{}", case.name);
@@ -112,17 +147,33 @@ fn link_ticks_round_trip_the_golden_bytes() {
 
 fn assert_round_trips<T: DeserializeOwned + serde::Serialize>(raw: &Value) {
     let message: T = serde_json::from_value(raw.clone()).unwrap();
+    let encoded = serde_json::to_value(&message).unwrap();
 
-    assert_eq!(&serde_json::to_value(&message).unwrap(), raw);
+    assert!(same(&encoded, raw), "{raw} encodes as {encoded}");
+}
+
+/// Compares JSON by value, so 3200 and 3200.0 are the same number.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| b.get(key).is_some_and(|other| same(value, other)))
+        }
+        _ => a == b,
+    }
 }
 
 #[test]
 fn text_messages_match_the_vectors() {
     let vectors = load::<TextVectors>("text.json");
 
-    vectors.client.iter().for_each(assert_round_trips::<ClientMessage>);
+    vectors.viewer.iter().for_each(assert_round_trips::<ViewerMessage>);
     vectors.server.iter().for_each(assert_round_trips::<ServerMessage>);
     vectors.link.iter().for_each(assert_round_trips::<LinkMessage>);
+    vectors.stats.iter().for_each(assert_round_trips::<Battle>);
 }
 
 #[test]
@@ -130,7 +181,7 @@ fn the_map_keeps_everything_inside_the_arena() {
     let map = Map::load().unwrap();
     let inside = |x: f64, y: f64, w: f64, h: f64| x >= 0.0 && y >= 0.0 && x + w <= map.width && y + h <= map.height;
 
-    assert_eq!((map.width, map.height), (3000.0, 2000.0));
+    assert_eq!((map.width, map.height), (8000.0, 5000.0));
     assert!(!map.obstacles.is_empty() && !map.power_ups.is_empty());
     for obstacle in &map.obstacles {
         let fits = match *obstacle {
@@ -151,17 +202,18 @@ fn the_map_keeps_everything_inside_the_arena() {
 }
 
 #[test]
-fn bad_numbers_encode_as_zero() {
+fn bad_numbers_encode_safely() {
     let tick = LinkTick {
         tick: 1,
-        players: vec![Player {
+        troops: vec![Troop {
             id: 1,
             x: f64::NAN,
-            y: 10.0,
-            angle: f64::INFINITY,
+            y: f64::INFINITY,
+            angle: f64::NEG_INFINITY,
             hp: 1,
             flags: 0,
-            name: String::new(),
+            adjective: 0,
+            noun: 0,
         }],
         events: vec![Event::Bullet {
             bullet_id: 2,
@@ -176,7 +228,8 @@ fn bad_numbers_encode_as_zero() {
     encode_link_tick(&mut buf, &tick);
 
     let decoded = decode_link_tick(&buf).unwrap();
-    assert_eq!((decoded.players[0].x, decoded.players[0].angle), (0.0, 0.0));
+    let troop = &decoded.troops[0];
+    assert_eq!((troop.x, troop.y, troop.angle), (0.0, 8191.875, 0.0));
     assert_eq!(
         decoded.events[0],
         Event::Bullet {
