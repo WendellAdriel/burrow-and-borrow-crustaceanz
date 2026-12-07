@@ -10,6 +10,9 @@ pub const FLAG_SHIELD: u8 = 1 << 1;
 pub const FLAG_PROTECTED: u8 = 1 << 2;
 pub const FLAG_SPEED: u8 = 1 << 3;
 pub const FLAG_RAPID: u8 = 1 << 4;
+pub const FLAG_DAMAGE: u8 = 1 << 5;
+pub const FLAG_RICOCHET: u8 = 1 << 6;
+pub const FLAG_OVERSHIELD: u8 = 1 << 7;
 
 pub const FRAME_LINK_UP: u8 = 1 << 0;
 

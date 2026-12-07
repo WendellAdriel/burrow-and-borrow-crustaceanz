@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 
+use super::airdrop::AIRDROP_GOPHERZ;
 use super::classes::{PerClass, class_of};
-use super::engine::{POWER_UP_RADIUS, POWER_UP_RESPAWN, Shot, Spot, World, apply, reached};
+use super::engine::{POWER_UP_RADIUS, Shot, Spot, World, apply, reached};
 use super::link::MAX_LINK_EVENTS;
 use super::{
-    Ace, Battle, CRUSTACEAN_BIT, Event, LinkStats, LinkTick, Meter, PerFaction, Reported, Troop, Veteran,
+    Ace, Battle, CRUSTACEAN_BIT, Event, LinkStats, LinkTick, Meter, PerFaction, PowerUpKind, Reported, Troop, Veteran,
     encode_link_tick,
 };
 
@@ -23,6 +24,8 @@ pub(super) struct Peer {
     pub(super) power_ups: Vec<Spot>,
     claims: HashMap<u8, f64>,
     pub(super) outbox: Vec<Event>,
+    /// A spawn for Gopherz's crate that came before its drop landed here.
+    pub(super) pending_crate: bool,
     /// Gopherz's latest report on the running battle. It outlives a dropped link, so the battle
     /// keeps the totals last heard.
     pub(super) stats: Option<LinkStats>,
@@ -79,6 +82,7 @@ impl World {
         let peer = &mut self.peer;
         peer.troops.clear();
         peer.claims.clear();
+        peer.pending_crate = false;
         peer.outbox.clear();
         peer.rtt_millis = None;
         for spot in &mut peer.power_ups {
@@ -120,20 +124,23 @@ impl World {
                     y,
                     angle,
                     class,
-                    ..
+                    flags,
                 } if shooter_id & CRUSTACEAN_BIT == 0 => self.bullets.list.push(Shot {
                     id: bullet_id,
                     shooter: shooter_id,
                     faction: 0,
                     class,
+                    flags,
                     x,
                     y,
                     angle,
                     traveled: 0.0,
+                    bounced: false,
                     blocked: Vec::new(),
                 }),
                 Event::Claim { power_up_id, troop_id } => self.grant(power_up_id, troop_id),
                 Event::Pickup { power_up_id, troop_id } => self.picked_up(power_up_id, troop_id),
+                Event::Spawn { power_up_id } if power_up_id == AIRDROP_GOPHERZ => self.crate_spawned(),
                 Event::Spawn { power_up_id } => {
                     if let Some(spot) = self.peer.power_ups.iter_mut().find(|spot| spot.id == power_up_id) {
                         spot.waiting = true;
@@ -161,13 +168,15 @@ impl World {
         else {
             return;
         };
-        spot.waiting = false;
-        spot.respawn_at = now + POWER_UP_RESPAWN;
+        spot.take(now);
         self.emit(Event::Pickup { power_up_id, troop_id });
     }
 
     /// Applies the owner's answer to a claim: the effect when it was ours, nothing otherwise.
     fn picked_up(&mut self, power_up_id: u8, troop_id: u32) {
+        if power_up_id == AIRDROP_GOPHERZ {
+            self.peer.pending_crate = false;
+        }
         let Some(spot) = self.peer.power_ups.iter_mut().find(|spot| spot.id == power_up_id) else {
             return;
         };
@@ -176,6 +185,9 @@ impl World {
         self.peer.claims.remove(&power_up_id);
         if let Some(troop) = self.troops.get_mut(&troop_id).filter(|troop| troop.alive) {
             apply(troop, kind, self.now, &mut self.battle.totals);
+            if kind == PowerUpKind::Rally {
+                self.rally(troop_id);
+            }
         }
     }
 
@@ -239,7 +251,7 @@ impl World {
         let mut merged = Battle {
             id: battle.id,
             arena: self.map.arena.clone(),
-            airdrop: None,
+            airdrop: self.waiting_airdrop(),
             started_at: battle.started_at(),
             ends_at: battle.ends_at(),
             link_up: self.linked(),

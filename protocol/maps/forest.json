@@ -1369,97 +1369,97 @@
         },
         {
             "id": 4,
-            "kind": "speed",
+            "kind": "medkit",
             "x": 2036,
             "y": 4417
         },
         {
             "id": 5,
-            "kind": "speed",
+            "kind": "medkit",
             "x": 5964,
             "y": 4417
         },
         {
             "id": 6,
-            "kind": "rapid",
+            "kind": "rally",
             "x": 2652,
             "y": 332
         },
         {
             "id": 7,
-            "kind": "rapid",
+            "kind": "rally",
             "x": 5348,
             "y": 332
         },
         {
             "id": 8,
-            "kind": "speed",
+            "kind": "damage",
             "x": 3394,
             "y": 1702
         },
         {
             "id": 9,
-            "kind": "speed",
+            "kind": "damage",
             "x": 4606,
             "y": 1702
         },
         {
             "id": 10,
-            "kind": "rapid",
+            "kind": "speed",
             "x": 2808,
             "y": 2801
         },
         {
             "id": 11,
-            "kind": "rapid",
+            "kind": "speed",
             "x": 5192,
             "y": 2801
         },
         {
             "id": 12,
-            "kind": "speed",
+            "kind": "rapid",
             "x": 3021,
             "y": 3764
         },
         {
             "id": 13,
-            "kind": "speed",
+            "kind": "rapid",
             "x": 4979,
             "y": 3764
         },
         {
             "id": 14,
-            "kind": "rapid",
+            "kind": "medkit",
             "x": 1262,
             "y": 2126
         },
         {
             "id": 15,
-            "kind": "rapid",
+            "kind": "medkit",
             "x": 6738,
             "y": 2126
         },
         {
             "id": 16,
-            "kind": "speed",
+            "kind": "rally",
             "x": 1999,
             "y": 1258
         },
         {
             "id": 17,
-            "kind": "speed",
+            "kind": "rally",
             "x": 6001,
             "y": 1258
         },
         {
             "id": 18,
-            "kind": "rapid",
+            "kind": "damage",
             "x": 2731,
             "y": 2051
         },
         {
             "id": 19,
-            "kind": "rapid",
+            "kind": "damage",
             "x": 5269,
             "y": 2051
         },

@@ -2,7 +2,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::engine::active;
 use super::tags::{random_tag, tag};
-use super::{FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT, FLAG_SHIELD, FLAG_SPEED, Faction, Troop};
+use super::{
+    FLAG_DAMAGE, FLAG_OVERSHIELD, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT, FLAG_RICOCHET, FLAG_SHIELD,
+    FLAG_SPEED, Faction, Troop,
+};
 
 /// What a troop's task decides each step: where to walk, where to aim, and whether to shoot or use
 /// the special.
@@ -48,6 +51,10 @@ pub(super) struct Fighter {
     pub(super) shield_until: f64,
     pub(super) speed_until: f64,
     pub(super) rapid_until: f64,
+    pub(super) damage_until: f64,
+    pub(super) ricochet_until: f64,
+    /// The damage the troop's overshield still absorbs.
+    pub(super) overshield: u8,
     pub(super) special_ready_at: f64,
     /// Healing short of a whole HP, kept for the next step.
     pub(super) heal_carry: f64,
@@ -77,6 +84,9 @@ impl Fighter {
             shield_until: 0.0,
             speed_until: 0.0,
             rapid_until: 0.0,
+            damage_until: 0.0,
+            ricochet_until: 0.0,
+            overshield: 0,
             special_ready_at: 0.0,
             heal_carry: 0.0,
             next_fire_at: 0.0,
@@ -101,10 +111,15 @@ impl Fighter {
             (self.protected_until, FLAG_PROTECTED),
             (self.speed_until, FLAG_SPEED),
             (self.rapid_until, FLAG_RAPID),
+            (self.damage_until, FLAG_DAMAGE),
+            (self.ricochet_until, FLAG_RICOCHET),
         ] {
             if active(now, until) {
                 flags |= flag;
             }
+        }
+        if self.overshield > 0 {
+            flags |= FLAG_OVERSHIELD;
         }
 
         flags

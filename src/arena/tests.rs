@@ -9,15 +9,17 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use super::airdrop::{AIRDROP_CRUSTACEANZ, AIRDROP_GOPHERZ};
 use super::battle::Clock;
 use super::classes::{CLASS_GRUNT, CLASS_HEAVY, CLASS_MEDIC, CLASS_SCOUT, CLASS_SNIPER, MAX_RADIUS, class_of};
-use super::engine::{NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
+use super::engine::{NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active, apply};
 use super::fighter::Input;
 use super::game::Budget;
 use super::view::View;
 use super::{
-    ARENAS, Ace, CRUSTACEAN_BIT, Event, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT, FLAG_SHIELD, Faction,
-    LeadCount, LinkStats, LinkTick, Map, Meter, PerClass, Runtime, Totals, Troop, Veteran,
+    ARENAS, Ace, CRUSTACEAN_BIT, Event, FLAG_DAMAGE, FLAG_OVERSHIELD, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT,
+    FLAG_RICOCHET, FLAG_SHIELD, Faction, LeadCount, LinkStats, LinkTick, Map, Meter, PerClass, PowerUpKind, Runtime,
+    Totals, Troop, Veteran,
 };
 
 /// A Gopher: its ID has no Crustacean bit.
@@ -115,7 +117,9 @@ fn shoot(world: &mut World, id: u32) {
         x: x + 100.0,
         y,
         angle: PI,
+        flags: 0,
         traveled: 0.0,
+        bounced: false,
         blocked: Vec::new(),
     });
 }
@@ -350,8 +354,9 @@ fn power_ups_last_eight_seconds_and_come_back_after_twenty() {
 fn only_odd_power_ups_on_the_crab_half_belong_to_crustaceanz() {
     let world = world(0);
 
-    assert_eq!(world.power_ups.len(), 12);
-    for spot in &world.power_ups {
+    let (crate_, spots) = world.power_ups.split_last().unwrap();
+    assert_eq!((spots.len(), crate_.id), (12, AIRDROP_CRUSTACEANZ));
+    for spot in spots {
         assert!(
             spot.id % 2 == 1 && spot.x >= world.map.width / 2.0,
             "power-up {}",
@@ -1163,4 +1168,248 @@ fn a_side_fields_at_most_twenty_heavies_and_a_refused_add_starts_no_wait() {
         world.reinforce(late, CLASS_HEAVY).is_ok(),
         "a heavy after one died, with no wait"
     );
+}
+
+// The power-up and airdrop rules from protocol/PROTOCOL.md: a medkit heals 50, damage doubles a
+// bullet's damage for 8 s, an overshield absorbs the next 40 damage, a rally banner gives allies
+// within 400 units Speed for 4 s, and a ricochet bullet bounces once.
+
+fn applied(world: &mut World, id: u32, kind: PowerUpKind) {
+    let now = world.now;
+    let troop = world.troops.get_mut(&id).unwrap();
+    apply(troop, kind, now, &mut world.battle.totals);
+    if kind == PowerUpKind::Rally {
+        world.rally(id);
+    }
+}
+
+/// Fires a Gopher grunt bullet with the flags at the troop from 100 units to its right.
+fn shoot_with(world: &mut World, id: u32, flags: u8) {
+    shoot(world, id);
+    world.bullets.list.last_mut().unwrap().flags = flags;
+}
+
+#[test]
+fn a_medkit_heals_fifty_up_to_the_class_hp() {
+    let mut world = world(0);
+    let grunt = place(&mut world, LANE.0, LANE.1);
+    let heavy = place_as(&mut world, CLASS_HEAVY, 250.0, 300.0);
+    world.troops.get_mut(&grunt).unwrap().hp = 30;
+    world.troops.get_mut(&heavy).unwrap().hp = 180;
+    let hps = |world: &World| (world.troops[&grunt].hp, world.troops[&heavy].hp);
+
+    applied(&mut world, grunt, PowerUpKind::Medkit);
+    applied(&mut world, heavy, PowerUpKind::Medkit);
+    assert_eq!(hps(&world), (80, 230));
+
+    applied(&mut world, grunt, PowerUpKind::Medkit);
+    applied(&mut world, heavy, PowerUpKind::Medkit);
+    assert_eq!(hps(&world), (100, 250), "want the class HP");
+}
+
+#[test]
+fn damage_doubles_the_bullets_fired_in_the_next_eight_seconds() {
+    let mut world = world(0);
+    let victim = place(&mut world, LANE.0, LANE.1);
+    shoot_with(&mut world, victim, FLAG_DAMAGE);
+    run(&mut world, 0.15);
+    assert_eq!(world.troops[&victim].hp, MAX_HP - 40);
+
+    let shooter = place(&mut world, 250.0, 300.0);
+    world.open(1);
+    applied(&mut world, shooter, PowerUpKind::Damage);
+    steer(&world, shooter, fire());
+    run(&mut world, 7.95);
+    steer(&world, shooter, Input::default());
+    run(&mut world, 0.05);
+    steer(&world, shooter, fire());
+    run(&mut world, 0.05);
+
+    let flags: Vec<u8> = sent(&world, |event| matches!(event, Event::Bullet { .. }))
+        .into_iter()
+        .map(|event| match event {
+            Event::Bullet { flags, .. } => flags & FLAG_DAMAGE,
+            _ => unreachable!(),
+        })
+        .collect();
+    let (last, earlier) = flags.split_last().unwrap();
+    assert!(
+        earlier.iter().all(|&flag| flag != 0) && *last == 0,
+        "damage flags {flags:?}, want set for 8 s and clear after"
+    );
+}
+
+#[test]
+fn an_overshield_absorbs_forty_damage_then_breaks() {
+    let mut world = world(0);
+    let id = place(&mut world, LANE.0, LANE.1);
+    applied(&mut world, id, PowerUpKind::Overshield);
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        shoot_with(&mut world, id, 0);
+        run(&mut world, 0.15);
+        let troop = &world.troops[&id];
+        seen.push((troop.hp, troop.flags(world.now) & FLAG_OVERSHIELD != 0));
+    }
+    assert_eq!(seen, [(100, true), (100, false), (80, false)]);
+
+    applied(&mut world, id, PowerUpKind::Overshield);
+    shoot_with(&mut world, id, FLAG_DAMAGE);
+    run(&mut world, 0.15);
+    applied(&mut world, id, PowerUpKind::Overshield);
+    let troop = &world.troops[&id];
+    assert_eq!((troop.hp, troop.overshield), (80, 40), "want a fresh overshield");
+}
+
+#[test]
+fn a_rally_banner_gives_allies_within_four_hundred_units_speed_for_four_seconds() {
+    let mut world = world(0);
+    let bearer = place(&mut world, LANE.0, LANE.1);
+    let near_ally = place(&mut world, LANE.0 + 399.0, LANE.1);
+    let far = place(&mut world, LANE.0 + 401.0, LANE.1);
+    let long = place(&mut world, LANE.0, LANE.1 + 100.0);
+    applied(&mut world, long, PowerUpKind::Speed);
+    run(&mut world, 1.0);
+    let fast = |world: &World, id: u32| active(world.now, world.troops[&id].speed_until);
+
+    applied(&mut world, bearer, PowerUpKind::Rally);
+    assert!(fast(&world, bearer) && fast(&world, near_ally) && !fast(&world, far));
+    run(&mut world, 3.95);
+    assert!(fast(&world, near_ally), "rally Speed wore off before 4 s");
+    run(&mut world, 0.05);
+    assert!(
+        !fast(&world, near_ally) && fast(&world, long),
+        "rally Speed lasted past 4 s, or cut short a longer Speed"
+    );
+}
+
+#[test]
+fn a_ricochet_bullet_bounces_once_at_the_mirrored_angle() {
+    let mut world = world(0);
+    // A 1000 × 1000 box with a wall from x 600 to 700 across it.
+    world.map = serde_json::from_value(serde_json::json!({
+        "arena": "forest", "width": 1000, "height": 1000,
+        "spawns": { "gopherz": { "x": 0, "y": 0, "w": 10, "h": 10 }, "crustaceanz": { "x": 0, "y": 0, "w": 10, "h": 10 } },
+        "obstacles": [{ "kind": "rect", "x": 600, "y": 0, "w": 100, "h": 1000 }],
+        "powerUps": [], "zones": [], "airdrops": [], "fog": false, "sandstorm": false
+    }))
+    .unwrap();
+    world.map.index();
+    let crab = |id: u32, y: f64, flags: u8| Shot {
+        id: CRUSTACEAN_BIT | id,
+        shooter: CRUSTACEAN_BIT | id,
+        faction: 1,
+        class: CLASS_GRUNT,
+        flags,
+        x: 900.0,
+        y,
+        angle: PI / 6.0,
+        traveled: 0.0,
+        bounced: false,
+        blocked: Vec::new(),
+    };
+    world.bullets.list = vec![crab(1, 500.0, FLAG_RICOCHET), crab(2, 400.0, 0)];
+
+    // The right edge is 100 / cos 30° ≈ 115.5 units away, three steps of 45.
+    run(&mut world, 0.15);
+    let [shot] = world.bullets.list.as_slice() else {
+        panic!(
+            "bullets {:?}, want only the ricochet one past the edge",
+            world.bullets.list
+        );
+    };
+    assert!(
+        shot.id == CRUSTACEAN_BIT | 1
+            && near(shot.angle, 5.0 * PI / 6.0)
+            && near(shot.x, 999.5)
+            && near(shot.y, 500.0 + 100.0 * (PI / 6.0).tan()),
+        "bounced to {shot:?}, want (999.5, 557.7) at 5π/6"
+    );
+
+    // The wall's right face at x 700 is 299.5 / cos 30° ≈ 345.8 units on, well inside the range.
+    run(&mut world, 0.35);
+    assert_eq!(
+        world.bullets.list.len(),
+        1,
+        "the ricochet bullet stopped before the wall"
+    );
+    run(&mut world, 0.1);
+    assert!(world.bullets.list.is_empty(), "the bullet went on past its second wall");
+}
+
+#[test]
+fn the_airdrop_lands_every_ten_minutes_and_the_sides_take_turns_owning_it() {
+    let (mut world, hand) = world_at(0, HALF_PAST - 1800.0);
+    world.open(1);
+    // Gopherz's clock runs 2 s ahead, so its first crate arrives before the battle starts here.
+    tick_clock(&hand, -2.0);
+    world.receive(LinkTick {
+        tick: 1,
+        troops: Vec::new(),
+        events: vec![Event::Spawn {
+            power_up_id: AIRDROP_GOPHERZ,
+        }],
+    });
+    tick_clock(&hand, 2.0);
+    run(&mut world, 0.05);
+
+    let drops = world.map.airdrops.clone();
+    let theirs = |world: &World| world.peer.power_ups.last().unwrap().clone();
+    let ours = |world: &World| world.power_ups.last().unwrap().clone();
+    let crate_ = theirs(&world);
+    assert!(
+        crate_.waiting && crate_.y == drops[0].y && crate_.kind == PowerUpKind::Ricochet,
+        "Gopherz crate {crate_:?}, want a waiting ricochet crate at {:?}",
+        drops[0]
+    );
+    assert!(!ours(&world).waiting);
+
+    tick_clock(&hand, 600.0);
+    run(&mut world, 0.05);
+    let crate_ = ours(&world);
+    assert!(
+        crate_.waiting
+            && crate_.id == AIRDROP_CRUSTACEANZ
+            && crate_.y == drops[1].y
+            && crate_.kind == PowerUpKind::Overshield,
+        "second drop {crate_:?}, want our overshield crate at {:?}",
+        drops[1]
+    );
+    assert!(!theirs(&world).waiting, "the second drop didn't replace the first");
+    world.receive(LinkTick {
+        tick: 2,
+        troops: Vec::new(),
+        events: vec![Event::Spawn {
+            power_up_id: AIRDROP_GOPHERZ,
+        }],
+    });
+    assert!(
+        !theirs(&world).waiting,
+        "a late spawn for the first drop brought its crate back"
+    );
+    let crates = sent(&world, |event| {
+        matches!(
+            event,
+            Event::Spawn {
+                power_up_id: AIRDROP_CRUSTACEANZ
+            }
+        )
+    });
+    assert_eq!(crates.len(), 1);
+    let airdrop = world.merged(None).airdrop.unwrap();
+    assert!(airdrop.kind == "overshield" && airdrop.y == drops[1].y, "{airdrop:?}");
+
+    let id = place(&mut world, crate_.x, crate_.y);
+    run(&mut world, 0.05);
+    assert!(!ours(&world).waiting && world.troops[&id].overshield == 40);
+    run(&mut world, 21.0);
+    assert!(
+        !ours(&world).waiting && world.merged(None).airdrop.is_none(),
+        "the crate came back"
+    );
+
+    tick_clock(&hand, 600.0);
+    run(&mut world, 0.05);
+    assert!(!ours(&world).waiting, "the third drop is Gopherz's");
 }

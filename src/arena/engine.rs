@@ -5,6 +5,7 @@ use std::f64::consts::TAU;
 use std::net::IpAddr;
 use std::time::Instant;
 
+use super::airdrop::AIRDROP_GOPHERZ;
 use super::battle::{Clock, Running};
 use super::classes::{
     BASE_ROTATION, CLASS_HEAVY, CLASS_MEDIC, HEAL_RANGE, HEAL_RATE, MAX_HEAVIES, MAX_RADIUS, class_of,
@@ -12,7 +13,7 @@ use super::classes::{
 use super::fighter::Fighter;
 use super::geometry::segment_circle;
 use super::peer::Peer;
-use super::{CRUSTACEAN_BIT, Event, LinkStats, Map, Meter, PowerUpKind, Totals, Troop};
+use super::{CRUSTACEAN_BIT, Event, FLAG_DAMAGE, FLAG_RICOCHET, LinkStats, Map, Meter, PowerUpKind, Totals, Troop};
 
 // War rules, shared with the Gopherz server.
 pub const TICK_RATE: u32 = 20;
@@ -28,6 +29,14 @@ pub(super) const POWER_UP_RADIUS: f64 = 15.0;
 const POWER_UP_EFFECT: f64 = 8.0;
 pub(super) const POWER_UP_RESPAWN: f64 = 20.0;
 const SPEED_BOOST: f64 = 1.4;
+
+const MEDKIT_HEAL: u8 = 50;
+pub(super) const OVERSHIELD_POINTS: u8 = 40;
+const RALLY_RANGE: f64 = 400.0;
+const RALLY_EFFECT: f64 = 4.0;
+/// How far off a surface a ricochet bullet starts again, so it doesn't meet the same surface at
+/// once.
+const BOUNCE_GAP: f64 = 0.5;
 
 /// Caps one step after a stall at one tick's worth, so nobody moves farther than the thinnest wall
 /// (60 units) in a step, even with Speed.
@@ -68,10 +77,13 @@ pub(super) struct Shot {
     pub(super) faction: u8,
     /// The shooter's class, which sets the bullet's range and damage.
     pub(super) class: u8,
+    /// The shooter's flags when it fired, for Damage and Ricochet.
+    pub(super) flags: u8,
     pub(super) x: f64,
     pub(super) y: f64,
     pub(super) angle: f64,
     pub(super) traveled: f64,
+    pub(super) bounced: bool,
     /// The shielded Crustaceanz this Gopher bullet already passed, so each block counts once.
     pub(super) blocked: Vec<u32>,
 }
@@ -83,9 +95,9 @@ pub(super) struct Bullets {
 }
 
 impl Bullets {
-    /// Adds a bullet of the shooter's class and returns its ID. Its faction comes from the
-    /// shooter's ID.
-    pub(super) fn spawn(&mut self, shooter: &Fighter, x: f64, y: f64, angle: f64) -> u32 {
+    /// Adds a bullet of the shooter's class with its `flags` and returns its ID. Its faction comes
+    /// from the shooter's ID.
+    pub(super) fn spawn(&mut self, shooter: &Fighter, flags: u8, x: f64, y: f64, angle: f64) -> u32 {
         let (shooter, class) = (shooter.id, shooter.class);
         self.next_id = self.next_id.wrapping_add(1) & !CRUSTACEAN_BIT;
         let id = self.next_id | shooter & CRUSTACEAN_BIT;
@@ -94,10 +106,12 @@ impl Bullets {
             shooter,
             faction: faction_of(shooter),
             class,
+            flags,
             x,
             y,
             angle,
             traveled: 0.0,
+            bounced: false,
             blocked: Vec::new(),
         });
 
@@ -105,7 +119,21 @@ impl Bullets {
     }
 }
 
-/// A power-up spot. Crustaceanz owns the odd IDs and Gopherz the even ones.
+impl Shot {
+    /// Moves a Ricochet bullet to where it met a surface with normal (`nx`, `ny`), a fraction
+    /// `stop` of this step's length `step`, and turns it to the mirrored angle.
+    fn bounce(&mut self, step: f64, stop: f64, nx: f64, ny: f64) {
+        let (cos, sin) = (self.angle.cos(), self.angle.sin());
+        self.x += cos * step * stop + nx * BOUNCE_GAP;
+        self.y += sin * step * stop + ny * BOUNCE_GAP;
+        self.traveled += step * stop;
+        let dot = cos * nx + sin * ny;
+        self.angle = (sin - 2.0 * dot * ny).atan2(cos - 2.0 * dot * nx);
+        self.bounced = true;
+    }
+}
+
+/// A power-up spot, or an airdrop crate. Crustaceanz owns the odd IDs and Gopherz the even ones.
 #[derive(Debug, Clone)]
 pub(super) struct Spot {
     pub(super) id: u8,
@@ -114,6 +142,28 @@ pub(super) struct Spot {
     pub(super) y: f64,
     pub(super) waiting: bool,
     pub(super) respawn_at: f64,
+}
+
+impl Spot {
+    /// An airdrop crate with no drop landed yet.
+    pub(super) fn airdrop(id: u8) -> Self {
+        Self {
+            id,
+            kind: PowerUpKind::Ricochet,
+            x: 0.0,
+            y: 0.0,
+            waiting: false,
+            respawn_at: f64::INFINITY,
+        }
+    }
+
+    /// Marks it picked up. A spot comes back after `POWER_UP_RESPAWN` and a crate never does.
+    pub(super) fn take(&mut self, now: f64) {
+        self.waiting = false;
+        if self.id < AIRDROP_GOPHERZ {
+            self.respawn_at = now + POWER_UP_RESPAWN;
+        }
+    }
 }
 
 /// How many troops Crustaceanz fields.
@@ -150,7 +200,7 @@ pub(super) struct World {
 
 impl World {
     pub(super) fn new(map: Map, sides: Sides, clock: Clock) -> Self {
-        let (power_ups, peer_power_ups) = map
+        let (mut power_ups, mut peer_power_ups): (Vec<Spot>, Vec<Spot>) = map
             .power_ups
             .iter()
             .map(|spot| Spot {
@@ -162,6 +212,8 @@ impl World {
                 respawn_at: 0.0,
             })
             .partition(|spot| spot.id % 2 == 1);
+        power_ups.push(Spot::airdrop(super::airdrop::AIRDROP_CRUSTACEANZ));
+        peer_power_ups.push(Spot::airdrop(AIRDROP_GOPHERZ));
         let battle = Running::new(clock.hour());
 
         Self {
@@ -190,8 +242,10 @@ impl World {
         self.now += dt;
         self.bury();
         let spawned = self.populate();
+        self.airdrop();
 
         let mut events = Vec::new();
+        let mut rallies = Vec::new();
         let Self {
             map,
             now,
@@ -211,10 +265,14 @@ impl World {
                 power_ups,
                 &mut battle.totals,
                 &mut events,
+                &mut rallies,
             );
         }
         for event in events {
             self.emit(event);
+        }
+        for id in rallies {
+            self.rally(id);
         }
         self.heal(dt);
         self.claim_peer_power_ups();
@@ -332,8 +390,9 @@ impl World {
         id
     }
 
-    /// Flies every bullet one step. A bullet stops at the first obstacle, at the arena's edge, or
-    /// at its range, and this server decides hits on its own Crustaceanz only.
+    /// Flies every bullet one step. A bullet stops at the first obstacle or the arena's edge, a
+    /// Ricochet bullet at the second, or at its range. This server decides hits on its own
+    /// Crustaceanz only.
     fn move_bullets(&mut self, dt: f64) {
         let grid = self.grid();
         let mut shots = std::mem::take(&mut self.bullets.list);
@@ -341,13 +400,17 @@ impl World {
             let range = class_of(shot.class).range;
             let step = (BULLET_SPEED * dt).min(range - shot.traveled);
             let (dx, dy) = (shot.angle.cos() * step, shot.angle.sin() * step);
-            let stop = self.map.trace(shot.x, shot.y, dx, dy);
+            let (stop, nx, ny) = self.map.trace(shot.x, shot.y, dx, dy);
 
             if let Some(victim) = self.target(&grid, shot, dx, dy, stop) {
                 self.hit(shot, victim);
                 return false;
             }
             if stop <= 1.0 {
+                if shot.flags & FLAG_RICOCHET != 0 && !shot.bounced && stop > 0.0 {
+                    shot.bounce(step, stop, nx, ny);
+                    return true;
+                }
                 return false;
             }
 
@@ -415,12 +478,18 @@ impl World {
     }
 
     /// Damages one of our Crustaceanz and tells the shooter's server, which counts the hit and the
-    /// kill.
+    /// kill. An overshield takes the damage first.
     fn hit(&mut self, shot: &Shot, victim: u32) {
         let Some(troop) = self.troops.get_mut(&victim) else {
             return;
         };
-        troop.hp = troop.hp.saturating_sub(class_of(shot.class).damage);
+        let mut damage = class_of(shot.class).damage;
+        if shot.flags & FLAG_DAMAGE != 0 {
+            damage *= 2;
+        }
+        let absorbed = troop.overshield.min(damage);
+        troop.overshield -= absorbed;
+        troop.hp = troop.hp.saturating_sub(damage - absorbed);
         let killed = troop.hp == 0;
         self.emit(Event::Hit {
             bullet_id: shot.id,
@@ -444,6 +513,20 @@ impl World {
 }
 
 impl World {
+    /// Gives Speed for `RALLY_EFFECT` to the rally banner's bearer and every living ally within
+    /// `RALLY_RANGE` of it, keeping a longer Speed already running.
+    pub(super) fn rally(&mut self, bearer: u32) {
+        let Some(&Fighter { x, y, .. }) = self.troops.get(&bearer) else {
+            return;
+        };
+        let until = self.now + RALLY_EFFECT;
+        for ally in self.troops.values_mut() {
+            if ally.alive && (ally.x - x).hypot(ally.y - y) <= RALLY_RANGE {
+                ally.speed_until = ally.speed_until.max(until);
+            }
+        }
+    }
+
     /// Lets every living Medic heal the other living Crustaceanz within `HEAL_RANGE`. A troop near
     /// several Medics still heals at one Medic's rate.
     fn heal(&mut self, dt: f64) {
@@ -481,7 +564,7 @@ impl World {
 }
 
 /// Moves and arms one living Crustacean, counting its shots and specials and collecting the events
-/// the peer needs.
+/// the peer needs and the troops that picked up a rally banner.
 #[allow(clippy::too_many_arguments)]
 fn update(
     troop: &mut Fighter,
@@ -492,6 +575,7 @@ fn update(
     power_ups: &mut [Spot],
     totals: &mut Totals,
     events: &mut Vec<Event>,
+    rallies: &mut Vec<u32>,
 ) {
     if !troop.alive {
         return;
@@ -509,7 +593,7 @@ fn update(
     }
     troop.angle = input.aim_angle;
 
-    pick_up(troop, now, power_ups, totals, events);
+    pick_up(troop, now, power_ups, totals, events, rallies);
     fire(troop, now, input.fire, bullets, totals, events);
     if input.special && reached(now, troop.special_ready_at) {
         troop.special_ready_at = now + SPECIAL_COOLDOWN;
@@ -547,7 +631,7 @@ fn fire(
         troop.y + troop.angle.sin() * class.radius,
     );
     let flags = troop.flags(now);
-    let bullet_id = bullets.spawn(troop, x, y, troop.angle);
+    let bullet_id = bullets.spawn(troop, flags, x, y, troop.angle);
     totals.shots += 1;
     events.push(Event::Bullet {
         bullet_id,
@@ -560,15 +644,24 @@ fn fire(
     });
 }
 
-fn pick_up(troop: &mut Fighter, now: f64, power_ups: &mut [Spot], totals: &mut Totals, events: &mut Vec<Event>) {
+fn pick_up(
+    troop: &mut Fighter,
+    now: f64,
+    power_ups: &mut [Spot],
+    totals: &mut Totals,
+    events: &mut Vec<Event>,
+    rallies: &mut Vec<u32>,
+) {
     for spot in power_ups {
         if !spot.waiting || (troop.x - spot.x).hypot(troop.y - spot.y) > class_of(troop.class).radius + POWER_UP_RADIUS
         {
             continue;
         }
-        spot.waiting = false;
-        spot.respawn_at = now + POWER_UP_RESPAWN;
+        spot.take(now);
         apply(troop, spot.kind, now, totals);
+        if spot.kind == PowerUpKind::Rally {
+            rallies.push(troop.id);
+        }
         events.push(Event::Pickup {
             power_up_id: spot.id,
             troop_id: troop.id,
@@ -576,18 +669,17 @@ fn pick_up(troop: &mut Fighter, now: f64, power_ups: &mut [Spot], totals: &mut T
     }
 }
 
-/// Starts a power-up's effect on the troop.
+/// Starts a power-up's effect on the troop. A rally banner also needs `World::rally` for its allies.
 pub(super) fn apply(troop: &mut Fighter, kind: PowerUpKind, now: f64, totals: &mut Totals) {
     totals.power_ups += 1;
     match kind {
         PowerUpKind::Speed => troop.speed_until = now + POWER_UP_EFFECT,
         PowerUpKind::Rapid => troop.rapid_until = now + POWER_UP_EFFECT,
-        // Phase 4 of the classes and arenas plan gives these their effects.
-        PowerUpKind::Medkit
-        | PowerUpKind::Damage
-        | PowerUpKind::Ricochet
-        | PowerUpKind::Overshield
-        | PowerUpKind::Rally => {}
+        PowerUpKind::Medkit => troop.hp = troop.hp.saturating_add(MEDKIT_HEAL).min(class_of(troop.class).hp),
+        PowerUpKind::Damage => troop.damage_until = now + POWER_UP_EFFECT,
+        PowerUpKind::Ricochet => troop.ricochet_until = now + POWER_UP_EFFECT,
+        PowerUpKind::Overshield => troop.overshield = OVERSHIELD_POINTS,
+        PowerUpKind::Rally => {}
     }
 }
 

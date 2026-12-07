@@ -65,6 +65,8 @@ pub(super) struct Running {
     pub(super) veteran: Option<Veteran>,
     /// The base troops fielded, which picks each one's class from `BASE_ROTATION`.
     pub(super) based: usize,
+    /// The latest airdrop landed, `None` before the first.
+    pub(super) dropped: Option<usize>,
     /// The kills of every troop fielded in this battle, kept after it dies, since its last bullets
     /// can still kill. A shooter missing here fought in an earlier battle.
     pub(super) tallies: HashMap<u32, Tally>,

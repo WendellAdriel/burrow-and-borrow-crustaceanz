@@ -58,22 +58,28 @@ impl Map {
     }
 
     /// The fraction of the segment from (`x`, `y`) along (`dx`, `dy`) where it first meets an
-    /// obstacle or the arena's edge, or infinity when the whole segment is clear.
-    pub(super) fn trace(&self, x: f64, y: f64, dx: f64, dy: f64) -> f64 {
-        let mut stop = f64::INFINITY;
+    /// obstacle or the arena's edge, or infinity when the whole segment is clear, with the unit
+    /// normal of the surface it meets there.
+    pub(super) fn trace(&self, x: f64, y: f64, dx: f64, dy: f64) -> (f64, f64, f64) {
+        let mut hit = (f64::INFINITY, 0.0, 0.0);
         self.near(x.min(x + dx), y.min(y + dy), x.max(x + dx), y.max(y + dy), |obstacle| {
-            let t = match *obstacle {
-                Obstacle::Circle { x: cx, y: cy, r } => segment_circle(x, y, dx, dy, cx, cy, r),
+            let met = match *obstacle {
+                Obstacle::Circle { x: cx, y: cy, r } => {
+                    let t = segment_circle(x, y, dx, dy, cx, cy, r);
+                    (t, (x + dx * t - cx) / r, (y + dy * t - cy) / r)
+                }
                 Obstacle::Rect(ref rect) => segment_rect(x, y, dx, dy, rect),
             };
-            stop = stop.min(t);
+            if met.0 < hit.0 {
+                hit = met;
+            }
         });
         let edge = segment_leaves(x, y, dx, dy, self.width, self.height);
-        if edge <= 1.0 {
-            stop = stop.min(edge);
+        if edge.0 <= 1.0 && edge.0 < hit.0 {
+            hit = edge;
         }
 
-        stop
+        hit
     }
 
     /// Whether a circle at (`x`, `y`) overlaps an obstacle or the arena's edge.
@@ -145,37 +151,55 @@ pub(super) fn segment_circle(x: f64, y: f64, dx: f64, dy: f64, cx: f64, cy: f64,
     if (0.0..=1.0).contains(&t) { t } else { f64::INFINITY }
 }
 
-/// The fraction t in 0..=1 where the segment first enters the rectangle, or infinity.
-fn segment_rect(x: f64, y: f64, dx: f64, dy: f64, rect: &Rect) -> f64 {
-    let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
-    for (from, delta, low, high) in [(x, dx, rect.x, rect.x + rect.w), (y, dy, rect.y, rect.y + rect.h)] {
+/// The normal of the side an axis-aligned move along `delta` meets: x for axis 0, y for axis 1.
+fn facing(axis: usize, delta: f64) -> (f64, f64) {
+    let n = -1.0_f64.copysign(delta);
+    if axis == 0 { (n, 0.0) } else { (0.0, n) }
+}
+
+/// The fraction t in 0..=1 where the segment first enters the rectangle, or infinity, with the
+/// normal of the side it enters by.
+fn segment_rect(x: f64, y: f64, dx: f64, dy: f64, rect: &Rect) -> (f64, f64, f64) {
+    let (mut enter, mut exit, mut normal) = (0.0_f64, 1.0_f64, (0.0, 0.0));
+    let axes = [(x, dx, rect.x, rect.x + rect.w), (y, dy, rect.y, rect.y + rect.h)];
+    for (axis, (from, delta, low, high)) in axes.into_iter().enumerate() {
         if delta == 0.0 {
             if from < low || from > high {
-                return f64::INFINITY;
+                return (f64::INFINITY, 0.0, 0.0);
             }
             continue;
         }
         let (t1, t2) = ((low - from) / delta, (high - from) / delta);
-        enter = enter.max(t1.min(t2));
+        if t1.min(t2) > enter {
+            enter = t1.min(t2);
+            normal = facing(axis, delta);
+        }
         exit = exit.min(t1.max(t2));
         if enter > exit {
-            return f64::INFINITY;
+            return (f64::INFINITY, 0.0, 0.0);
         }
     }
 
-    enter
+    (enter, normal.0, normal.1)
 }
 
-/// The fraction t where the segment leaves the arena, or infinity if it stays in.
-fn segment_leaves(x: f64, y: f64, dx: f64, dy: f64, width: f64, height: f64) -> f64 {
-    let mut t = f64::INFINITY;
-    for (from, delta, size) in [(x, dx, width), (y, dy, height)] {
-        if delta < 0.0 {
-            t = t.min(-from / delta);
+/// The fraction t where the segment leaves the arena, or infinity if it stays in, with the inward
+/// normal of the edge it crosses.
+fn segment_leaves(x: f64, y: f64, dx: f64, dy: f64, width: f64, height: f64) -> (f64, f64, f64) {
+    let mut hit = (f64::INFINITY, 0.0, 0.0);
+    for (axis, (from, delta, size)) in [(x, dx, width), (y, dy, height)].into_iter().enumerate() {
+        let at = if delta < 0.0 {
+            -from / delta
         } else if delta > 0.0 {
-            t = t.min((size - from) / delta);
+            (size - from) / delta
+        } else {
+            f64::INFINITY
+        };
+        if at < hit.0 {
+            let (nx, ny) = facing(axis, delta);
+            hit = (at, nx, ny);
         }
     }
 
-    t
+    hit
 }
