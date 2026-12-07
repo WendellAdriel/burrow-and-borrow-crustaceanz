@@ -5,11 +5,12 @@
 //! ground to its left.
 
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::battle::Clock;
-use super::engine::{MAX_HP, SHIELD_TIME, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
+use super::engine::{MAX_HP, NotAdded, SHIELD_TIME, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
 use super::fighter::Input;
 use super::game::Budget;
 use super::view::View;
@@ -381,12 +382,13 @@ fn base_troops_top_the_side_up_to_twenty_without_respawning() {
 }
 
 #[test]
-fn reinforcements_stop_at_the_cap() {
-    let mut world = world(3);
+fn reinforcements_stop_at_the_cap_and_wait_a_second_per_address() {
+    let (mut world, hand) = world_at(3, HALF_PAST);
     run(&mut world, 0.05);
+    let (home, office): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
 
-    for _ in 0..2 {
-        let troop = world.reinforce().unwrap();
+    for address in [home, office] {
+        let troop = world.reinforce(address).unwrap();
         let zone = &world.map.spawns.crustaceanz;
         assert!(
             troop.flags & FLAG_REINFORCEMENT != 0
@@ -395,9 +397,23 @@ fn reinforcements_stop_at_the_cap() {
             "{troop:?}"
         );
     }
-    assert!(world.reinforce().is_err(), "a sixth troop past the cap of 5");
+
+    tick_clock(&hand, 0.4);
+    assert!(
+        matches!(world.reinforce(home), Err(NotAdded::Wait(wait)) if near(wait, 0.6)),
+        "a second troop 400 ms later should wait 600 ms"
+    );
+    tick_clock(&hand, 0.6);
+    assert_eq!(
+        world.reinforce(home),
+        Err(NotAdded::Full),
+        "a sixth troop past the cap of 5"
+    );
     let totals = &world.battle.totals;
     assert_eq!((totals.fielded, totals.reinforcements, totals.peak_alive), (5, 2, 5));
+
+    world.troops.values_mut().next().unwrap().alive = false;
+    assert!(world.reinforce(home).is_ok(), "a refused add started the cooldown");
 }
 
 #[test]

@@ -397,3 +397,48 @@ fn viewers_are_capped_per_address_and_in_total() {
     drop(first);
     assert!(game.admit(cafe).is_ok(), "a closed socket frees its place");
 }
+
+#[laravel::test]
+async fn a_viewer_adds_a_crustacean_once_a_second(app: Application) {
+    let response = app
+        .post("/troops")
+        .header("origin", CLIENT_URL)
+        .with_ip([203, 0, 113, 7])
+        .await;
+    response
+        .assert_created()
+        .assert_header("access-control-allow-origin", CLIENT_URL);
+    let troop: Value = response.json();
+    assert_eq!(troop["faction"], json!("crustaceanz"));
+    assert_ne!(
+        troop["id"].as_u64().unwrap() & 0x8000_0000,
+        0,
+        "Crustaceanz IDs carry the top bit"
+    );
+
+    app.post("/troops")
+        .header("origin", CLIENT_URL)
+        .with_ip([203, 0, 113, 7])
+        .await
+        .assert_status(429)
+        .assert_header("access-control-allow-origin", CLIENT_URL);
+}
+
+#[laravel::test]
+async fn crustaceanz_refuses_troops_past_its_cap() {
+    let app = app::testing::configure().with_envs([("WAR_MAX_TROOPS", "1")]).create();
+
+    app.post("/troops").with_ip([203, 0, 113, 7]).await.assert_created();
+    let response = app.post("/troops").with_ip([203, 0, 113, 8]).await;
+    response.assert_status(409);
+    let body: Value = response.json();
+    assert_eq!(body["message"], json!("Crustaceanz is at its cap of 1 troops"));
+}
+
+#[laravel::test]
+async fn other_sites_cannot_add_troops(app: Application) {
+    app.post("/troops")
+        .header("origin", "https://evil.test")
+        .await
+        .assert_status(403);
+}

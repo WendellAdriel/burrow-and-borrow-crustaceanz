@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+use std::net::IpAddr;
 use std::time::Instant;
 
 use super::battle::{Clock, Running};
@@ -48,10 +49,19 @@ pub(super) fn reached(now: f64, deadline: f64) -> bool {
     now >= deadline - TIME_SLACK
 }
 
-/// Returned by `reinforce` when Crustaceanz already has its maximum of troops alive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the side is full")]
-pub struct Full;
+/// How long an IP address waits between the troops it adds, in seconds.
+const ADD_COOLDOWN: f64 = 1.0;
+
+/// Why `reinforce` added no troop.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+pub enum NotAdded {
+    /// The address added a troop less than a second ago; it may retry after these seconds.
+    #[error("one troop a second per address, retry in {0} s")]
+    Wait(f64),
+    /// Crustaceanz already has its maximum of troops alive.
+    #[error("the side is full")]
+    Full,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Shot {
@@ -130,6 +140,8 @@ pub(super) struct World {
     pub(super) peer: Peer,
     pub(super) battle: Running,
     pub(super) viewers: usize,
+    /// When each address last added a troop, by the wall clock, kept for `ADD_COOLDOWN`.
+    added: HashMap<IpAddr, f64>,
     next_id: u32,
 }
 
@@ -163,6 +175,7 @@ impl World {
             peer: Peer::new(peer_power_ups),
             battle,
             viewers: 0,
+            added: HashMap::new(),
             next_id: 0,
         }
     }
@@ -221,12 +234,20 @@ impl World {
         self.troops.values().filter(|troop| troop.alive).count()
     }
 
-    /// Adds a viewer's troop to Crustaceanz, unless the side is at its cap. Returns its record; the
-    /// troop needs a task.
-    pub(super) fn reinforce(&mut self) -> Result<Troop, Full> {
-        if self.alive() >= self.sides.max {
-            return Err(Full);
+    /// Adds a troop to Crustaceanz for a viewer at `address`: one a second per address, while the
+    /// side is under its cap. Returns its record; the troop needs a task.
+    pub(super) fn reinforce(&mut self, address: IpAddr) -> Result<Troop, NotAdded> {
+        let now = self.clock.now();
+        if let Some(&at) = self.added.get(&address)
+            && now - at < ADD_COOLDOWN
+        {
+            return Err(NotAdded::Wait(ADD_COOLDOWN - (now - at)));
         }
+        if self.alive() >= self.sides.max {
+            return Err(NotAdded::Full);
+        }
+        self.added.retain(|_, at| now - *at < ADD_COOLDOWN);
+        self.added.insert(address, now);
         let id = self.add(true);
 
         Ok(self.troops[&id].record(self.now))

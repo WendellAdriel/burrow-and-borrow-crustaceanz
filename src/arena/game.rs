@@ -16,7 +16,7 @@ use tokio::time::{MissedTickBehavior, timeout};
 
 use super::battle::Clock;
 use super::bots::BOT_WANDER_TIME;
-use super::engine::{Full, Sides, TICK_RATE, World};
+use super::engine::{NotAdded, Sides, TICK_RATE, World};
 use super::peer::count;
 use super::view::View;
 use super::{
@@ -183,13 +183,14 @@ impl Game {
         self.step_nanos.fetch_add(took, Ordering::Relaxed);
     }
 
-    /// Adds a viewer's troop to Crustaceanz, unless the side is at its cap.
+    /// Adds a troop to Crustaceanz for a viewer at `address` and starts its task.
     ///
     /// # Errors
     ///
-    /// Returns `Full` when Crustaceanz already has its maximum of troops alive.
-    pub fn reinforce(self: &Arc<Self>) -> Result<Troop, Full> {
-        let troop = self.write().reinforce()?;
+    /// Returns why no troop was added: the address added one less than a second ago, or the side is
+    /// at its cap.
+    pub fn reinforce(self: &Arc<Self>, address: IpAddr) -> Result<Troop, NotAdded> {
+        let troop = self.write().reinforce(address)?;
         laravel::task::spawn(Arc::clone(self).run_bot(troop.id));
 
         Ok(troop)
@@ -265,6 +266,11 @@ impl Game {
         readings.summary = Arc::new([Message::binary(minimap), Message::text(message)]);
 
         Ok(())
+    }
+
+    /// The cap on Crustaceanz troops alive at once.
+    pub fn max_troops(&self) -> usize {
+        self.limits.max_troops
     }
 
     /// The latest measurement.

@@ -18,7 +18,7 @@ mod tests;
 mod view;
 
 pub use battle::Clock;
-pub use engine::{Full, TICK_RATE};
+pub use engine::{NotAdded, TICK_RATE};
 pub use frame::{
     Bullet, CRUSTACEAN_BIT, DecodeError, Dot, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT, FLAG_SHIELD, FLAG_SPEED,
     FRAME_LINK_UP, Frame, PROTOCOL_VERSION, PowerUp, Troop, encode_frame, encode_minimap,
