@@ -163,6 +163,14 @@ Every tick lists every player of the sender's faction, so a player missing from 
 
 While the link is down, `linkRttMillis` and the other faction's meter are left out, and the other faction's score counts as zero.
 
+## Hall of fame
+
+`GET /leaderboard` on the Gopherz server returns the 10 best session scores of named players on both factions, best first, with the same `Access-Control-Allow-Origin` as `/stats`. Bots and the `Nameless gopher` and `Nameless crab` placeholders never appear. Each name keeps its best score per faction. An empty board is an empty list. The landing page shows it and refreshes every 15 s.
+
+```json
+{ "top": [{ "name": "Ada", "faction": "gopherz", "score": 90 }] }
+```
+
 ## Game rules on the wire
 
 - **Mirrors**: each server keeps the other faction's players from the latest `tick` and draws them in frames. It never moves, damages, or scores them itself.
