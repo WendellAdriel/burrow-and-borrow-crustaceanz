@@ -141,6 +141,24 @@ async fn one_address_past_its_share_is_told_why(app: Application) {
 }
 
 #[laravel::test]
+async fn a_join_with_no_name_is_closed_with_a_reason(app: Application) {
+    let address = serve(app).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(request(address, "/ws", None, None))
+        .await
+        .unwrap();
+
+    socket
+        .send(Message::text(r#"{"type":"join","name":"  "}"#))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        socket.next().await,
+        Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1008 && frame.reason.as_str() == "pick a name to play"
+    ));
+}
+
+#[laravel::test]
 async fn the_game_socket_refuses_other_sites(app: Application) {
     let address = serve(app).await;
 

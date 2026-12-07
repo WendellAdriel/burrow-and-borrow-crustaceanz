@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::time::Instant;
 
-use super::fighter::{Fighter, bot_name, clean_name};
+use super::fighter::{Fighter, bot_name};
 use super::geometry::segment_circle;
 use super::messages::{Meters, Stats};
 use super::peer::Peer;
@@ -150,9 +150,9 @@ impl World {
         }
     }
 
-    /// Adds a human Crustacean at the faction's spawn zone and returns its ID.
-    pub(super) fn join(&mut self, name: &str) -> u32 {
-        self.add(clean_name(name), false)
+    /// Adds a human Crustacean, with a name already cleaned, at the faction's spawn zone and returns its ID.
+    pub(super) fn join(&mut self, name: String) -> u32 {
+        self.add(name, false)
     }
 
     pub(super) fn leave(&mut self, id: u32) {

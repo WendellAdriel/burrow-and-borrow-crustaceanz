@@ -6,9 +6,6 @@ use super::{
     CRUSTACEAN_BIT, FLAG_HUMAN, FLAG_PROTECTED, FLAG_RAPID, FLAG_SHIELD, FLAG_SPEED, Faction, Input, Player, cut_name,
 };
 
-/// Shown for players who pick no name.
-const ANONYMOUS_NAME: &str = "Nameless crab";
-
 /// A player's latest controls. The socket task writes them and the step reads them, without
 /// taking the world lock.
 #[derive(Debug, Default)]
@@ -125,16 +122,16 @@ impl Fighter {
     }
 }
 
-/// Trims a join name, drops control characters, falls back to a placeholder name when nothing is left
-/// or the name is offensive, and cuts it to `MAX_NAME_BYTES` without splitting a character.
-pub(super) fn clean_name(name: &str) -> String {
+/// Trims a join name, drops control characters, and cuts it to `MAX_NAME_BYTES` without splitting a
+/// character. Returns `None` when nothing is left or the cut name is offensive.
+pub(super) fn clean_name(name: &str) -> Option<String> {
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     let name = cut_name(name.trim()).trim();
     if name.is_empty() || is_offensive(name) {
-        return ANONYMOUS_NAME.to_owned();
+        return None;
     }
 
-    name.to_owned()
+    Some(name.to_owned())
 }
 
 /// Names a bot from its ID, as `protocol/PROTOCOL.md` specifies.

@@ -14,7 +14,7 @@ fn world(bots: usize) -> World {
 }
 
 fn join(world: &mut World, x: f64, y: f64) -> u32 {
-    let id = world.join("Ferris");
+    let id = world.join("Ferris".to_owned());
     let fighter = world.players.get_mut(&id).unwrap();
     (fighter.x, fighter.y) = (x, y);
     id
@@ -319,14 +319,21 @@ fn a_frame_lists_the_receiving_player_first_then_the_nearest() {
 
 #[test]
 fn join_names_are_cleaned() {
-    assert_eq!(clean_name("  Ferris  "), "Ferris");
-    assert_eq!(clean_name("   "), "Nameless crab");
-    assert_eq!(clean_name("aaaaaaaaaaaaaaaé"), "aaaaaaaaaaaaaaa");
-    for offensive in ["sh1t head", "f u c k", "fu2ck", "Kevin's big dicky"] {
-        assert_eq!(clean_name(offensive), "Nameless crab", "{offensive}");
+    assert_eq!(clean_name("  Ferris  ").as_deref(), Some("Ferris"));
+    assert_eq!(clean_name("aaaaaaaaaaaaaaaé").as_deref(), Some("aaaaaaaaaaaaaaa"));
+    for unusable in [
+        "",
+        "   ",
+        "\u{0}\u{1}",
+        "sh1t head",
+        "f u c k",
+        "fu2ck",
+        "Kevin's big dicky",
+    ] {
+        assert_eq!(clean_name(unusable), None, "{unusable:?}");
     }
     for ordinary in ["Push It", "Scunthorpe"] {
-        assert_eq!(clean_name(ordinary), ordinary);
+        assert_eq!(clean_name(ordinary).as_deref(), Some(ordinary));
     }
     assert_eq!(bot_name(super::CRUSTACEAN_BIT | 3), "Ferris #3");
 }

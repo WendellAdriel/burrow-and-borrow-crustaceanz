@@ -16,6 +16,7 @@ use tokio::time::{MissedTickBehavior, timeout};
 
 use super::bots::BOT_WANDER_TIME;
 use super::engine::{TICK_RATE, World};
+use super::fighter::clean_name;
 use super::{
     ClientMessage, Faction, LinkMessage, Map, Meter, PROTOCOL_VERSION, ServerMessage, Stats, decode_input,
     decode_link_tick, encode_frame,
@@ -241,7 +242,11 @@ impl Game {
         let Some(name) = read_join(&mut socket).await else {
             return;
         };
-        let Some(player) = self.join(&name) else {
+        let Some(name) = clean_name(&name) else {
+            close(socket, close_code::POLICY, "pick a name to play").await;
+            return;
+        };
+        let Some(player) = self.join(name) else {
             close(socket, close_code::AGAIN, "the arena is full, try again soon").await;
             return;
         };
@@ -432,7 +437,7 @@ impl Game {
         self.close_link(session);
     }
 
-    fn join(self: &Arc<Self>, name: &str) -> Option<Player> {
+    fn join(self: &Arc<Self>, name: String) -> Option<Player> {
         if self.humans.fetch_add(1, Ordering::Relaxed) >= self.limits.max_players {
             self.humans.fetch_sub(1, Ordering::Relaxed);
             return None;

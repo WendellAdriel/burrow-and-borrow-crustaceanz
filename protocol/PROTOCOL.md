@@ -28,7 +28,7 @@ This folder is the source of truth for every message between the client and the 
 - **Angles** are radians in an `i16`: `units = round(angle × 32768 / π)`, then wrapped into `-32768..32767` modulo 65536, so `7` radians comes out as `7 - 2π`. Decoded, an angle is `units × π / 32768`, so `π` comes back as `-π`.
 - **Bad numbers**: encoders write `0` for a position that is NaN, and for an angle that is NaN, infinite, or so large that `angle × 32768 / π` is `2^62` or more.
 - **Rounding** is half away from zero in every language. JavaScript's `Math.round` rounds `-0.5` to `0`, so the client rounds the absolute value and restores the sign.
-- **Names** are UTF-8, at most 16 bytes. The server cleans a `join` name once: it trims spaces, cuts it to 16 bytes at a character boundary, and falls back to `Nameless gopher` or `Nameless crab` when nothing is left or the cut name reads as a slur or profanity. The filter uses the same word lists in every repo and sees through lookalikes such as `sh1t` and `n.a.z.i`: it lowercases the name, maps lookalikes to letters, drops other decimal digits in any script (`\p{Nd}`) and combining marks (`\p{M}`), splits words on anything that is not a letter (`\p{L}`), and joins runs of single letters. Every filter must pass `vectors/names.json`. Encoders apply the same cut, so they never split a character. Decoders reject longer names and invalid UTF-8.
+- **Names** are UTF-8, at most 16 bytes. The server cleans a `join` name once: it trims spaces, cuts it to 16 bytes at a character boundary, and closes the socket with code 1008 and the reason `pick a name to play` when nothing is left or the cut name reads as a slur or profanity. The landing page requires a name, and the game page sends a link without one back to it. The filter uses the same word lists in every repo and sees through lookalikes such as `sh1t` and `n.a.z.i`: it lowercases the name, maps lookalikes to letters, drops other decimal digits in any script (`\p{Nd}`) and combining marks (`\p{M}`), splits words on anything that is not a letter (`\p{L}`), and joins runs of single letters. Every filter must pass `vectors/names.json`. Encoders apply the same cut, so they never split a character. Decoders reject longer names and invalid UTF-8.
 - **Bot names** are never sent in player records. A bot is `Gopher #n` or `Ferris #n`, where `n` is its ID without the faction bit.
 - **Power-up kinds**: `1` speed, `2` rapid fire.
 
@@ -165,7 +165,7 @@ While the link is down, `linkRttMillis` and the other faction's meter are left o
 
 ## Hall of fame
 
-`GET /leaderboard` on the Gopherz server returns the 10 best session scores of named players on both factions, best first, with the same `Access-Control-Allow-Origin` as `/stats`. Bots and the `Nameless gopher` and `Nameless crab` placeholders never appear. Each name keeps its best score per faction. An empty board is an empty list. The landing page shows it and refreshes every 15 s.
+`GET /leaderboard` on the Gopherz server returns the 10 best session scores of named players on both factions, best first, with the same `Access-Control-Allow-Origin` as `/stats`. Bots never appear. Each name keeps its best score per faction. An empty board is an empty list. The landing page shows it and refreshes every 15 s.
 
 ```json
 { "top": [{ "name": "Ada", "faction": "gopherz", "score": 90 }] }
