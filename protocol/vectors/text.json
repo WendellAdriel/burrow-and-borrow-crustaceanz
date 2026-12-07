@@ -48,7 +48,34 @@
                     "specials": 14,
                     "specialEffect": 6,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 },
                 "crustaceanz": {
                     "alive": 20,
@@ -62,15 +89,64 @@
                     "specials": 14,
                     "specialEffect": 11,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 }
             },
             "ace": {
                 "id": 12,
                 "tag": "Brave Gopher",
                 "faction": "gopherz",
+                "class": "grunt",
                 "kills": 9,
                 "at": 1290.5
+            },
+            "classAces": {
+                "grunt": {
+                    "id": 12,
+                    "tag": "Brave Gopher",
+                    "faction": "gopherz",
+                    "class": "grunt",
+                    "kills": 9,
+                    "at": 1290.5
+                },
+                "heavy": null,
+                "scout": null,
+                "sniper": {
+                    "id": 2147483652,
+                    "tag": "Calm Crab",
+                    "faction": "crustaceanz",
+                    "class": "sniper",
+                    "kills": 5,
+                    "at": 2004.25
+                },
+                "medic": null
             },
             "veteran": {
                 "id": 2147483679,
@@ -148,7 +224,34 @@
                     "specials": 14,
                     "specialEffect": 6,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 },
                 "crustaceanz": {
                     "alive": 20,
@@ -162,10 +265,44 @@
                     "specials": 14,
                     "specialEffect": 11,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 }
             },
             "ace": null,
+            "classAces": {
+                "grunt": null,
+                "heavy": null,
+                "scout": null,
+                "sniper": null,
+                "medic": null
+            },
             "veteran": null,
             "runtime": {
                 "gopherz": {
@@ -226,14 +363,56 @@
                 "specials": 14,
                 "specialEffect": 6,
                 "powerUps": 5,
-                "averageLifespanSeconds": 42.5
+                "averageLifespanSeconds": 42.5,
+                "classes": {
+                    "grunt": {
+                        "fielded": 34,
+                        "kills": 20,
+                        "deaths": 21
+                    },
+                    "heavy": {
+                        "fielded": 4,
+                        "kills": 3,
+                        "deaths": 2
+                    },
+                    "scout": {
+                        "fielded": 5,
+                        "kills": 1,
+                        "deaths": 4
+                    },
+                    "sniper": {
+                        "fielded": 5,
+                        "kills": 5,
+                        "deaths": 2
+                    },
+                    "medic": {
+                        "fielded": 4,
+                        "kills": 1,
+                        "deaths": 3
+                    }
+                }
             },
             "ace": {
                 "id": 12,
                 "tag": "Brave Gopher",
                 "faction": "gopherz",
+                "class": "grunt",
                 "kills": 9,
                 "at": 1290.5
+            },
+            "classAces": {
+                "grunt": {
+                    "id": 12,
+                    "tag": "Brave Gopher",
+                    "faction": "gopherz",
+                    "class": "grunt",
+                    "kills": 9,
+                    "at": 1290.5
+                },
+                "heavy": null,
+                "scout": null,
+                "sniper": null,
+                "medic": null
             },
             "veteran": null,
             "viewers": 4,
@@ -282,9 +461,50 @@
                 "specials": 14,
                 "specialEffect": 6,
                 "powerUps": 5,
-                "averageLifespanSeconds": 42.5
+                "averageLifespanSeconds": 42.5,
+                "classes": {
+                    "grunt": {
+                        "fielded": 34,
+                        "kills": 20,
+                        "deaths": 21
+                    },
+                    "heavy": {
+                        "fielded": 4,
+                        "kills": 3,
+                        "deaths": 2
+                    },
+                    "scout": {
+                        "fielded": 5,
+                        "kills": 1,
+                        "deaths": 4
+                    },
+                    "sniper": {
+                        "fielded": 5,
+                        "kills": 5,
+                        "deaths": 2
+                    },
+                    "medic": {
+                        "fielded": 4,
+                        "kills": 1,
+                        "deaths": 3
+                    }
+                }
             },
             "ace": null,
+            "classAces": {
+                "grunt": null,
+                "heavy": null,
+                "scout": null,
+                "sniper": {
+                    "id": 2147483652,
+                    "tag": "Calm Crab",
+                    "faction": "crustaceanz",
+                    "class": "sniper",
+                    "kills": 5,
+                    "at": 2004.25
+                },
+                "medic": null
+            },
             "veteran": {
                 "id": 2147483679,
                 "tag": "Calm Crab",
@@ -347,7 +567,34 @@
                     "specials": 14,
                     "specialEffect": 6,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 },
                 "crustaceanz": {
                     "alive": 20,
@@ -361,15 +608,64 @@
                     "specials": 14,
                     "specialEffect": 11,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 }
             },
             "ace": {
                 "id": 12,
                 "tag": "Brave Gopher",
                 "faction": "gopherz",
+                "class": "grunt",
                 "kills": 9,
                 "at": 1290.5
+            },
+            "classAces": {
+                "grunt": {
+                    "id": 12,
+                    "tag": "Brave Gopher",
+                    "faction": "gopherz",
+                    "class": "grunt",
+                    "kills": 9,
+                    "at": 1290.5
+                },
+                "heavy": null,
+                "scout": null,
+                "sniper": {
+                    "id": 2147483652,
+                    "tag": "Calm Crab",
+                    "faction": "crustaceanz",
+                    "class": "sniper",
+                    "kills": 5,
+                    "at": 2004.25
+                },
+                "medic": null
             },
             "veteran": {
                 "id": 2147483679,
@@ -446,7 +742,34 @@
                     "specials": 14,
                     "specialEffect": 6,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 },
                 "crustaceanz": {
                     "alive": 20,
@@ -460,10 +783,44 @@
                     "specials": 14,
                     "specialEffect": 11,
                     "powerUps": 5,
-                    "averageLifespanSeconds": 42.5
+                    "averageLifespanSeconds": 42.5,
+                    "classes": {
+                        "grunt": {
+                            "fielded": 34,
+                            "kills": 20,
+                            "deaths": 21
+                        },
+                        "heavy": {
+                            "fielded": 4,
+                            "kills": 3,
+                            "deaths": 2
+                        },
+                        "scout": {
+                            "fielded": 5,
+                            "kills": 1,
+                            "deaths": 4
+                        },
+                        "sniper": {
+                            "fielded": 5,
+                            "kills": 5,
+                            "deaths": 2
+                        },
+                        "medic": {
+                            "fielded": 4,
+                            "kills": 1,
+                            "deaths": 3
+                        }
+                    }
                 }
             },
             "ace": null,
+            "classAces": {
+                "grunt": null,
+                "heavy": null,
+                "scout": null,
+                "sniper": null,
+                "medic": null
+            },
             "veteran": null,
             "runtime": {
                 "gopherz": {

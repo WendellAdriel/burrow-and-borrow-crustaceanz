@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use super::engine::{POWER_UP_RADIUS, POWER_UP_RESPAWN, Shot, Spot, TROOP_RADIUS, World, apply, reached};
+use super::classes::{PerClass, class_of};
+use super::engine::{POWER_UP_RADIUS, POWER_UP_RESPAWN, Shot, Spot, World, apply, reached};
 use super::link::MAX_LINK_EVENTS;
 use super::{
     Ace, Battle, CRUSTACEAN_BIT, Event, LinkStats, LinkTick, Meter, PerFaction, Reported, Troop, Veteran,
@@ -118,10 +119,13 @@ impl World {
                     x,
                     y,
                     angle,
+                    class,
+                    ..
                 } if shooter_id & CRUSTACEAN_BIT == 0 => self.bullets.list.push(Shot {
                     id: bullet_id,
                     shooter: shooter_id,
                     faction: 0,
+                    class,
                     x,
                     y,
                     angle,
@@ -184,7 +188,8 @@ impl World {
         let mut claims = Vec::new();
         for troop in self.troops.values().filter(|troop| troop.alive) {
             for spot in &self.peer.power_ups {
-                let touching = (troop.x - spot.x).hypot(troop.y - spot.y) <= TROOP_RADIUS + POWER_UP_RADIUS;
+                let touching =
+                    (troop.x - spot.x).hypot(troop.y - spot.y) <= class_of(troop.class).radius + POWER_UP_RADIUS;
                 if spot.waiting && touching && !self.peer.claims.contains_key(&spot.id) {
                     self.peer.claims.insert(spot.id, now + CLAIM_TIMEOUT);
                     claims.push(Event::Claim {
@@ -217,6 +222,7 @@ impl World {
             r#final,
             totals,
             ace: self.battle.ace.clone(),
+            class_aces: self.battle.class_aces.clone(),
             veteran: self.battle.veteran.clone(),
             viewers: count(self.viewers),
             meter,
@@ -251,6 +257,7 @@ impl World {
                 crustaceanz: ours,
             },
             ace: battle.ace.clone(),
+            class_aces: battle.class_aces.clone(),
             veteran: battle.veteran.clone(),
             runtime: Reported {
                 gopherz: None,
@@ -269,6 +276,7 @@ impl World {
         merged.runtime.gopherz = Some(theirs.runtime.clone());
         merged.viewers += theirs.viewers;
         merged.ace = better_ace(merged.ace, theirs.ace.clone());
+        merged.class_aces = better_aces(merged.class_aces, &theirs.class_aces);
         merged.veteran = better_veteran(merged.veteran, theirs.veteran.clone());
         if let Some(lead) = &theirs.lead {
             merged.lead_changes = lead.changes;
@@ -293,6 +301,21 @@ fn better_ace(ours: Option<Ace>, theirs: Option<Ace>) -> Option<Ace> {
         (Some(ours), _) => Some(ours),
         (None, theirs) => theirs,
     }
+}
+
+/// Keeps the better Ace of each class.
+fn better_aces(mut ours: PerClass<Option<Ace>>, theirs: &PerClass<Option<Ace>>) -> PerClass<Option<Ace>> {
+    for (ours, theirs) in [
+        (&mut ours.grunt, &theirs.grunt),
+        (&mut ours.heavy, &theirs.heavy),
+        (&mut ours.scout, &theirs.scout),
+        (&mut ours.sniper, &theirs.sniper),
+        (&mut ours.medic, &theirs.medic),
+    ] {
+        *ours = better_ace(ours.take(), theirs.clone());
+    }
+
+    ours
 }
 
 fn better_veteran(ours: Option<Veteran>, theirs: Option<Veteran>) -> Option<Veteran> {

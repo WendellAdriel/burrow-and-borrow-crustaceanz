@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::classes::{PerClass, class_of};
 use super::engine::World;
 use super::fighter::Fighter;
 use super::{Ace, Faction, Meter, Runtime, Totals, Veteran};
@@ -49,6 +50,7 @@ impl fmt::Debug for Clock {
 #[derive(Debug)]
 pub(super) struct Tally {
     tag: String,
+    class: u8,
     kills: u32,
 }
 
@@ -59,7 +61,10 @@ pub(super) struct Running {
     pub(super) totals: Totals,
     lifespan_sum: f64,
     pub(super) ace: Option<Ace>,
+    pub(super) class_aces: PerClass<Option<Ace>>,
     pub(super) veteran: Option<Veteran>,
+    /// The base troops fielded, which picks each one's class from `BASE_ROTATION`.
+    pub(super) based: usize,
     /// The kills of every troop fielded in this battle, kept after it dies, since its last bullets
     /// can still kill. A shooter missing here fought in an earlier battle.
     pub(super) tallies: HashMap<u32, Tally>,
@@ -86,10 +91,12 @@ impl Running {
             troop.id,
             Tally {
                 tag: troop.tag(),
+                class: troop.class,
                 kills: 0,
             },
         );
         self.totals.fielded += 1;
+        self.totals.classes.at(troop.class).fielded += 1;
         if troop.reinforcement {
             self.totals.reinforcements += 1;
         }
@@ -135,6 +142,7 @@ impl World {
         let life = self.now - troop.born_at;
         let totals = &mut self.battle.totals;
         totals.deaths += 1;
+        totals.classes.at(troop.class).deaths += 1;
         self.battle.lifespan_sum += life;
         totals.average_lifespan_seconds = self.battle.lifespan_sum / f64::from(totals.deaths);
         self.check_veteran(id);
@@ -149,15 +157,22 @@ impl World {
             return;
         };
         battle.totals.kills += 1;
+        battle.totals.classes.at(tally.class).kills += 1;
         tally.kills += 1;
-        if battle.ace.as_ref().is_none_or(|ace| tally.kills > ace.kills) {
-            battle.ace = Some(Ace {
-                id: shooter,
-                tag: tally.tag.clone(),
-                faction: Faction::Crustaceanz,
-                kills: tally.kills,
-                at,
-            });
+        let ace = Ace {
+            id: shooter,
+            tag: tally.tag.clone(),
+            faction: Faction::Crustaceanz,
+            class: class_of(tally.class).name.to_owned(),
+            kills: tally.kills,
+            at,
+        };
+        let best = battle.class_aces.at(tally.class);
+        if best.as_ref().is_none_or(|best| tally.kills > best.kills) {
+            *best = Some(ace.clone());
+        }
+        if battle.ace.as_ref().is_none_or(|best| tally.kills > best.kills) {
+            battle.ace = Some(ace);
         }
     }
 

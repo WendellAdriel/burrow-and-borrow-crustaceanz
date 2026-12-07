@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::classes::{ClassTotals, PerClass};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Faction {
@@ -39,6 +41,7 @@ pub struct Totals {
     pub special_effect: u32,
     pub power_ups: u32,
     pub average_lifespan_seconds: f64,
+    pub classes: PerClass<ClassTotals>,
 }
 
 /// One server's meter over a battle: peaks and averages.
@@ -61,6 +64,7 @@ pub struct Ace {
     pub id: u32,
     pub tag: String,
     pub faction: Faction,
+    pub class: String,
     pub kills: u32,
     pub at: f64,
 }
@@ -122,6 +126,7 @@ pub struct Battle {
     pub biggest_lead: Option<Lead>,
     pub factions: PerFaction<Totals>,
     pub ace: Option<Ace>,
+    pub class_aces: PerClass<Option<Ace>>,
     pub veteran: Option<Veteran>,
     pub runtime: Reported<Runtime>,
     pub meters: Reported<Meter>,
@@ -145,6 +150,7 @@ pub struct LinkStats {
     pub r#final: bool,
     pub totals: Totals,
     pub ace: Option<Ace>,
+    pub class_aces: PerClass<Option<Ace>>,
     pub veteran: Option<Veteran>,
     pub viewers: u32,
     pub meter: Meter,

@@ -3,6 +3,7 @@
 
 mod battle;
 mod bots;
+mod classes;
 mod engine;
 mod fighter;
 mod frame;
@@ -18,6 +19,9 @@ mod tests;
 mod view;
 
 pub use battle::Clock;
+pub use classes::{
+    CLASS_GRUNT, CLASS_HEAVY, CLASS_MEDIC, CLASS_SCOUT, CLASS_SNIPER, Class, ClassTotals, PerClass, class_of,
+};
 pub use engine::{NotAdded, TICK_RATE};
 pub use frame::{
     Bullet, CRUSTACEAN_BIT, DecodeError, Dot, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT, FLAG_SHIELD, FLAG_SPEED,

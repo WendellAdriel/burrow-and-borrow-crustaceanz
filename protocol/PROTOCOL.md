@@ -122,15 +122,17 @@ Each troop alive on either side: `u8 x`, `u8 y`, `u8 faction`. `x` and `y` are c
 | event count | u16  | `0..4096`                                      |
 | events      |      | `u8 type` and the payload below                |
 
-| Event     | Type | Payload                                                        | Sent by               |
-| --------- | ---- | -------------------------------------------------------------- | --------------------- |
-| `bullet`  | 1    | `u32 bulletId`, `u32 shooterId`, `u16 x`, `u16 y`, `i16 angle` | the shooter's server  |
-| `special` | 2    | `u32 troopId`                                                  | the troop's server    |
-| `claim`   | 3    | `u8 powerUpId`, `u32 troopId`                                  | the claimant's server |
-| `pickup`  | 4    | `u8 powerUpId`, `u32 troopId`                                  | the power-up's owner  |
-| `spawn`   | 5    | `u8 powerUpId`                                                 | the power-up's owner  |
-| `hit`     | 6    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                | the victim's server   |
-| `kill`    | 7    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                | the victim's server   |
+| Event     | Type | Payload                                                                                | Sent by               |
+| --------- | ---- | -------------------------------------------------------------------------------------- | --------------------- |
+| `bullet`  | 1    | `u32 bulletId`, `u32 shooterId`, `u16 x`, `u16 y`, `i16 angle`, `u8 class`, `u8 flags` | the shooter's server  |
+| `special` | 2    | `u32 troopId`                                                                          | the troop's server    |
+| `claim`   | 3    | `u8 powerUpId`, `u32 troopId`                                                          | the claimant's server |
+| `pickup`  | 4    | `u8 powerUpId`, `u32 troopId`                                                          | the power-up's owner  |
+| `spawn`   | 5    | `u8 powerUpId`                                                                         | the power-up's owner  |
+| `hit`     | 6    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                                        | the victim's server   |
+| `kill`    | 7    | `u32 bulletId`, `u32 shooterId`, `u32 victimId`                                        | the victim's server   |
+
+A `bullet` carries the shooter's class and its troop flags when it fired, so the victim's server knows the bullet's range and damage even after the shooter is gone.
 
 Every tick lists every troop of the sender's faction, alive or dead this step, so a troop missing from a tick is gone. A sender holds events over the cap for its next tick rather than dropping them. Encoders skip events of an unknown type. Decoders reject a tick over the caps, an unknown event type, or trailing bytes.
 
@@ -150,7 +152,8 @@ Every tick lists every troop of the sender's faction, alive or dead this step, s
     "process": "4f1c9a2e",
     "final": false,
     "totals": { ...totals },
-    "ace": { "id": 12, "tag": "Brave Gopher", "faction": "gopherz", "kills": 9, "at": 1290.5 },
+    "ace": { "id": 12, "tag": "Brave Gopher", "faction": "gopherz", "class": "grunt", "kills": 9, "at": 1290.5 },
+    "classAces": { "grunt": { ...ace }, "heavy": null, "scout": null, "sniper": { ...ace }, "medic": null },
     "veteran": { "id": 31, "tag": "Calm Digger", "faction": "gopherz", "seconds": 812.25 },
     "viewers": 4,
     "meter": { ...meter },
@@ -159,7 +162,7 @@ Every tick lists every troop of the sender's faction, alive or dead this step, s
 }
 ```
 
-- `ace` and `veteran` are the sender's best, or `null`. The receiver keeps the better of both sides.
+- `ace`, each of `classAces`, and `veteran` are the sender's best, or `null`. The receiver keeps the better of both sides.
 - `process` names the sender's running process. It changes when the server restarts.
 - `final` is `true` on the one `stats` a server sends for a battle right after it ends, before resetting.
 - `lead` is sent only by Gopherz, which counts lead changes for both servers. Crustaceanz leaves it out.
@@ -189,6 +192,7 @@ The `battle` message, `GET /stats` (the same object without `type`), and saved b
     "biggestLead": { "faction": "gopherz", "kills": 9 },
     "factions": { "gopherz": { ...totals }, "crustaceanz": { ...totals } },
     "ace": { ...ace },
+    "classAces": { "grunt": { ...ace }, "heavy": null, "scout": null, "sniper": null, "medic": null },
     "veteran": { ...veteran },
     "runtime": { "gopherz": { ...runtime }, "crustaceanz": { ...runtime } },
     "meters": { "gopherz": { ...meter }, "crustaceanz": { ...meter } }
@@ -213,7 +217,14 @@ Totals for one faction:
     "specials": 14,
     "specialEffect": 6,
     "powerUps": 5,
-    "averageLifespanSeconds": 42.5
+    "averageLifespanSeconds": 42.5,
+    "classes": {
+        "grunt": { "fielded": 34, "kills": 20, "deaths": 21 },
+        "heavy": { "fielded": 4, "kills": 3, "deaths": 2 },
+        "scout": { "fielded": 5, "kills": 1, "deaths": 4 },
+        "sniper": { "fielded": 5, "kills": 5, "deaths": 2 },
+        "medic": { "fielded": 4, "kills": 1, "deaths": 3 }
+    }
 }
 ```
 
@@ -222,6 +233,7 @@ Totals for one faction:
 - `hits` count bullets that hit an enemy, so accuracy is `hits / shots`.
 - `specialEffect` is Goroutine Burst kills for Gopherz and Borrow Checker blocks for Crustaceanz.
 - `averageLifespanSeconds` is over the faction's troops that died, `0` until one does.
+- `classes` splits `fielded`, `kills` and `deaths` by the troop's class, always with all five classes.
 
 Runtime for one server over the battle:
 
@@ -240,7 +252,7 @@ Runtime for one server over the battle:
 
 A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes": 41943040, "cpuPercent": 12.5, "stepMicros": 85.25, "tasks": 64, "bytesPerSecond": 180000, "troops": 23, "viewers": 3 }`. `tasks` counts goroutines on Gopherz and Tokio tasks on Crustaceanz.
 
-- **Ace**: the troop with the most kills in the battle, on either side. `at` is the second of the battle it reached that count, and the earlier one wins a tie.
+- **Ace**: the troop with the most kills in the battle, on either side, with its `class`. `at` is the second of the battle it reached that count, and the earlier one wins a tie. `classAces` holds the Ace of each class the same way, `null` for a class with no kills yet.
 - **Veteran**: the troop that stayed alive the longest in the battle, living or dead. `seconds` is that life so far.
 - **Lead change**: the faction ahead on kills changes. Being level is not a lead, so ahead, level, then ahead again for the same faction is no change. `biggestLead` is the widest gap in kills and who held it.
 
@@ -260,8 +272,21 @@ A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes":
 - **Troops**: every troop is a bot. Each side keeps at least 20 troops alive (base troops). Viewers add reinforcements while the side has fewer than `WAR_MAX_TROOPS` (200) alive. A troop that dies is gone for the battle. A side that drops under 20 alive gets new base troops at once. New troops start in their faction's spawn zone with 2 s of spawn protection.
 - **Battles**: a battle runs from one UTC hour to the next. At the hour each server sends its `final` stats, removes every troop, resets its totals, and spawns 20 new troops.
 - **Mirrors**: each server keeps the other faction's troops from the latest `tick` and shows them in frames. It never moves, damages, or credits them itself.
-- **Bullets** fly in a straight line at 900 units/s for 900 units from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.
-- **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected troop is never hit, and the bullet flies on. The shooter's server removes the bullet and counts the hit and the kill.
+- **Classes**:
+
+    | Class  | Radius | HP  | Speed | Damage | Range | Fire every | Bot sight |
+    | ------ | ------ | --- | ----- | ------ | ----- | ---------- | --------- |
+    | grunt  | 20     | 100 | 260   | 20     | 900   | 0.25 s     | 900       |
+    | heavy  | 40     | 250 | 170   | 35     | 900   | 0.5 s      | 900       |
+    | scout  | 14     | 50  | 360   | 15     | 700   | 0.25 s     | 1300      |
+    | sniper | 20     | 80  | 220   | 60     | 1600  | 1.25 s     | 1600      |
+    | medic  | 20     | 100 | 260   | 10     | 700   | 0.4 s      | 900       |
+
+    Rapid fire halves the fire interval. Base troops take their class from a rotation of ten that restarts each battle: grunt, heavy, grunt, scout, grunt, sniper, grunt, medic, grunt, grunt. Reinforcements are grunts.
+
+- **Medics** heal every other living troop of their faction within 150 units of them (center to center) by 5 HP a second, up to the troop's class HP. A troop near several Medics still heals 5 HP a second, and a Medic never heals itself.
+- **Bullets** fly in a straight line at 900 units/s for their class's range from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.
+- **Hits**: only the victim's server decides a hit, against the victim's class radius. It applies the bullet's class damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected troop is never hit, and the bullet flies on. The shooter's server removes the bullet and counts the hit and the kill.
 - **Airdrop**: every 10 minutes of a battle, at minute 0, 10, ... 50, a crate lands at the map's next `airdrops` spot on the center line. It holds ricochet, overshield or damage, in that order. Drop `n` has power-up ID `254 + n mod 2`, so Gopherz owns the even drops and Crustaceanz the odd ones, and it is claimed and picked up like any power-up. It never comes back. `battle.airdrop` is the crate waiting on the map, or `null`.
 - **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz odd IDs, each on its own half of the map. A troop touching another server's power-up makes its server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the troop.
 - **Specials** have a 15 s cooldown. Goroutine Burst fires 12 bullets in a 60° fan around the aim, each sent as a `bullet` event after a `special` event. Borrow Checker sets the `shield` flag for 1 s.

@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use super::battle::{Clock, Running};
+use super::classes::{BASE_ROTATION, CLASS_GRUNT, CLASS_MEDIC, HEAL_RANGE, HEAL_RATE, MAX_RADIUS, class_of};
 use super::fighter::Fighter;
 use super::geometry::segment_circle;
 use super::peer::Peer;
@@ -14,16 +15,9 @@ use super::{CRUSTACEAN_BIT, Event, LinkStats, Map, Meter, PowerUpKind, Totals, T
 // War rules, shared with the Gopherz server.
 pub const TICK_RATE: u32 = 20;
 
-pub(super) const TROOP_RADIUS: f64 = 20.0;
-const TROOP_SPEED: f64 = 260.0;
-pub(super) const MAX_HP: u8 = 100;
 pub(super) const SPAWN_PROTECTION: f64 = 2.0;
 
 const BULLET_SPEED: f64 = 900.0;
-const BULLET_RANGE: f64 = 900.0;
-pub(super) const BULLET_DAMAGE: u8 = 20;
-const FIRE_INTERVAL: f64 = 0.25;
-const RAPID_INTERVAL: f64 = 0.125;
 
 const SPECIAL_COOLDOWN: f64 = 15.0;
 const SHIELD_TIME: f64 = 1.0;
@@ -69,6 +63,8 @@ pub(super) struct Shot {
     pub(super) id: u32,
     pub(super) shooter: u32,
     pub(super) faction: u8,
+    /// The shooter's class, which sets the bullet's range and damage.
+    pub(super) class: u8,
     pub(super) x: f64,
     pub(super) y: f64,
     pub(super) angle: f64,
@@ -84,14 +80,17 @@ pub(super) struct Bullets {
 }
 
 impl Bullets {
-    /// Adds a bullet and returns its ID. Its faction comes from the shooter's ID.
-    pub(super) fn spawn(&mut self, shooter: u32, x: f64, y: f64, angle: f64) -> u32 {
+    /// Adds a bullet of the shooter's class and returns its ID. Its faction comes from the
+    /// shooter's ID.
+    pub(super) fn spawn(&mut self, shooter: &Fighter, x: f64, y: f64, angle: f64) -> u32 {
+        let (shooter, class) = (shooter.id, shooter.class);
         self.next_id = self.next_id.wrapping_add(1) & !CRUSTACEAN_BIT;
         let id = self.next_id | shooter & CRUSTACEAN_BIT;
         self.list.push(Shot {
             id,
             shooter,
             faction: faction_of(shooter),
+            class,
             x,
             y,
             angle,
@@ -213,6 +212,7 @@ impl World {
         for event in events {
             self.emit(event);
         }
+        self.heal(dt);
         self.claim_peer_power_ups();
         self.move_bullets(dt);
 
@@ -248,7 +248,7 @@ impl World {
         }
         self.added.retain(|_, at| now - *at < ADD_COOLDOWN);
         self.added.insert(address, now);
-        let id = self.add(true);
+        let id = self.add(CLASS_GRUNT, true);
 
         Ok(self.troops[&id].record(self.now))
     }
@@ -283,19 +283,27 @@ impl World {
     /// them while the side is short.
     fn populate(&mut self) -> Vec<u32> {
         let alive = self.alive();
-        (alive..self.sides.base).map(|_| self.add(false)).collect()
+        (alive..self.sides.base)
+            .map(|_| {
+                let class = BASE_ROTATION[self.battle.based % BASE_ROTATION.len()];
+                self.battle.based += 1;
+                self.add(class, false)
+            })
+            .collect()
     }
 
-    /// Puts a new troop in the Crustaceanz spawn zone with spawn protection.
-    pub(super) fn add(&mut self, reinforcement: bool) -> u32 {
+    /// Puts a new troop of the class in the Crustaceanz spawn zone with spawn protection.
+    pub(super) fn add(&mut self, class: u8, reinforcement: bool) -> u32 {
         self.next_id += 1;
         let id = self.next_id | CRUSTACEAN_BIT;
         let mut troop = Fighter::new(id, reinforcement);
+        troop.class = class;
+        let radius = class_of(class).radius;
         let zone = &self.map.spawns.crustaceanz;
-        troop.x = zone.x + TROOP_RADIUS + fastrand::f64() * (zone.w - 2.0 * TROOP_RADIUS);
-        troop.y = zone.y + TROOP_RADIUS + fastrand::f64() * (zone.h - 2.0 * TROOP_RADIUS);
+        troop.x = zone.x + radius + fastrand::f64() * (zone.w - 2.0 * radius);
+        troop.y = zone.y + radius + fastrand::f64() * (zone.h - 2.0 * radius);
         troop.angle = fastrand::f64() * TAU;
-        troop.hp = MAX_HP;
+        troop.hp = class_of(class).hp;
         troop.alive = true;
         troop.born_at = self.now;
         troop.protected_until = self.now + SPAWN_PROTECTION;
@@ -314,7 +322,8 @@ impl World {
         let grid = self.grid();
         let mut shots = std::mem::take(&mut self.bullets.list);
         shots.retain_mut(|shot| {
-            let step = (BULLET_SPEED * dt).min(BULLET_RANGE - shot.traveled);
+            let range = class_of(shot.class).range;
+            let step = (BULLET_SPEED * dt).min(range - shot.traveled);
             let (dx, dy) = (shot.angle.cos() * step, shot.angle.sin() * step);
             let stop = self.map.trace(shot.x, shot.y, dx, dy);
 
@@ -329,7 +338,7 @@ impl World {
             shot.x += dx;
             shot.y += dy;
             shot.traveled += step;
-            shot.traveled < BULLET_RANGE - TIME_SLACK
+            shot.traveled < range - TIME_SLACK
         });
         self.bullets.list = shots;
     }
@@ -357,17 +366,17 @@ impl World {
         let mut stop = stop.min(1.0);
         let mut victim = None;
         let mut shielded = Vec::new();
-        let left = shot.x.min(shot.x + dx) - TROOP_RADIUS;
-        let right = shot.x.max(shot.x + dx) + TROOP_RADIUS;
-        let top = shot.y.min(shot.y + dy) - TROOP_RADIUS;
-        let bottom = shot.y.max(shot.y + dy) + TROOP_RADIUS;
+        let left = shot.x.min(shot.x + dx) - MAX_RADIUS;
+        let right = shot.x.max(shot.x + dx) + MAX_RADIUS;
+        let top = shot.y.min(shot.y + dy) - MAX_RADIUS;
+        let bottom = shot.y.max(shot.y + dy) + MAX_RADIUS;
         self.map.each_cell(left, top, right, bottom, |cell| {
             for id in &grid[cell] {
                 let troop = &self.troops[id];
                 if !troop.alive || active(self.now, troop.protected_until) {
                     continue;
                 }
-                let t = segment_circle(shot.x, shot.y, dx, dy, troop.x, troop.y, TROOP_RADIUS);
+                let t = segment_circle(shot.x, shot.y, dx, dy, troop.x, troop.y, class_of(troop.class).radius);
                 if t > stop {
                     continue;
                 }
@@ -395,7 +404,7 @@ impl World {
         let Some(troop) = self.troops.get_mut(&victim) else {
             return;
         };
-        troop.hp = troop.hp.saturating_sub(BULLET_DAMAGE);
+        troop.hp = troop.hp.saturating_sub(class_of(shot.class).damage);
         let killed = troop.hp == 0;
         self.emit(Event::Hit {
             bullet_id: shot.id,
@@ -418,6 +427,43 @@ impl World {
     }
 }
 
+impl World {
+    /// Lets every living Medic heal the other living Crustaceanz within `HEAL_RANGE`. A troop near
+    /// several Medics still heals at one Medic's rate.
+    fn heal(&mut self, dt: f64) {
+        let medics: Vec<(u32, f64, f64)> = self
+            .troops
+            .values()
+            .filter(|troop| troop.alive && troop.class == CLASS_MEDIC)
+            .map(|troop| (troop.id, troop.x, troop.y))
+            .collect();
+        if medics.is_empty() {
+            return;
+        }
+
+        for troop in self.troops.values_mut() {
+            let top = class_of(troop.class).hp;
+            if !troop.alive || troop.hp >= top {
+                troop.heal_carry = 0.0;
+                continue;
+            }
+            let healed = medics
+                .iter()
+                .any(|&(id, x, y)| id != troop.id && (x - troop.x).hypot(y - troop.y) <= HEAL_RANGE);
+            if !healed {
+                continue;
+            }
+            troop.heal_carry += HEAL_RATE * dt;
+            let whole = (troop.heal_carry + TIME_SLACK).floor();
+            troop.heal_carry -= whole;
+            // `whole` is a few HP at most, and the sum is capped at the class's HP.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let hp = (f64::from(troop.hp) + whole).min(f64::from(top)) as u8;
+            troop.hp = hp;
+        }
+    }
+}
+
 /// Moves and arms one living Crustacean, counting its shots and specials and collecting the events
 /// the peer needs.
 #[allow(clippy::too_many_arguments)]
@@ -435,14 +481,15 @@ fn update(
         return;
     }
 
+    let class = class_of(troop.class);
     let input = troop.controls.get();
     if input.move_power > 0 {
-        let mut speed = TROOP_SPEED * f64::from(input.move_power) / 255.0;
+        let mut speed = class.speed * f64::from(input.move_power) / 255.0;
         if active(now, troop.speed_until) {
             speed *= SPEED_BOOST;
         }
         let (dx, dy) = (input.move_angle.cos() * speed * dt, input.move_angle.sin() * speed * dt);
-        (troop.x, troop.y) = map.push(troop.x + dx, troop.y + dy, TROOP_RADIUS);
+        (troop.x, troop.y) = map.push(troop.x + dx, troop.y + dy, class.radius);
     }
     troop.angle = input.aim_angle;
 
@@ -471,18 +518,20 @@ fn fire(
         return;
     }
 
+    let class = class_of(troop.class);
     let interval = if active(now, troop.rapid_until) {
-        RAPID_INTERVAL
+        class.fire_interval / 2.0
     } else {
-        FIRE_INTERVAL
+        class.fire_interval
     };
     let base = if was_firing { troop.next_fire_at } else { now };
     troop.next_fire_at = base + interval;
     let (x, y) = (
-        troop.x + troop.angle.cos() * TROOP_RADIUS,
-        troop.y + troop.angle.sin() * TROOP_RADIUS,
+        troop.x + troop.angle.cos() * class.radius,
+        troop.y + troop.angle.sin() * class.radius,
     );
-    let bullet_id = bullets.spawn(troop.id, x, y, troop.angle);
+    let flags = troop.flags(now);
+    let bullet_id = bullets.spawn(troop, x, y, troop.angle);
     totals.shots += 1;
     events.push(Event::Bullet {
         bullet_id,
@@ -490,12 +539,15 @@ fn fire(
         x,
         y,
         angle: troop.angle,
+        class: troop.class,
+        flags,
     });
 }
 
 fn pick_up(troop: &mut Fighter, now: f64, power_ups: &mut [Spot], totals: &mut Totals, events: &mut Vec<Event>) {
     for spot in power_ups {
-        if !spot.waiting || (troop.x - spot.x).hypot(troop.y - spot.y) > TROOP_RADIUS + POWER_UP_RADIUS {
+        if !spot.waiting || (troop.x - spot.x).hypot(troop.y - spot.y) > class_of(troop.class).radius + POWER_UP_RADIUS
+        {
             continue;
         }
         spot.waiting = false;

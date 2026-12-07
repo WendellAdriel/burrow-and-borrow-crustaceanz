@@ -291,6 +291,8 @@ fn bad_numbers_encode_safely() {
             x: 10.0,
             y: f64::NAN,
             angle: f64::NAN,
+            class: 3,
+            flags: 96,
         }],
     };
     let mut buf = Vec::new();
@@ -307,7 +309,9 @@ fn bad_numbers_encode_safely() {
             shooter_id: 1,
             x: 10.0,
             y: 0.0,
-            angle: 0.0
+            angle: 0.0,
+            class: 3,
+            flags: 96,
         }
     );
 }

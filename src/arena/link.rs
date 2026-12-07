@@ -16,6 +16,9 @@ pub enum Event {
         x: f64,
         y: f64,
         angle: f64,
+        /// The shooter's class and troop flags when it fired.
+        class: u8,
+        flags: u8,
     },
     Special {
         troop_id: u32,
@@ -123,12 +126,15 @@ fn put_event(buf: &mut Vec<u8>, event: &Event) {
             x,
             y,
             angle,
+            class,
+            flags,
         } => {
             buf.extend_from_slice(&bullet_id.to_le_bytes());
             buf.extend_from_slice(&shooter_id.to_le_bytes());
             put_position(buf, x);
             put_position(buf, y);
             put_angle(buf, angle);
+            buf.extend_from_slice(&[class, flags]);
         }
         Event::Special { troop_id } => buf.extend_from_slice(&troop_id.to_le_bytes()),
         Event::Claim { power_up_id, troop_id } | Event::Pickup { power_up_id, troop_id } => {
@@ -161,6 +167,8 @@ fn read_event(reader: &mut Reader<'_>) -> Result<Event, DecodeError> {
             x: reader.position()?,
             y: reader.position()?,
             angle: reader.angle()?,
+            class: reader.u8()?,
+            flags: reader.u8()?,
         },
         2 => Event::Special {
             troop_id: reader.u32()?,

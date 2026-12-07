@@ -49,6 +49,8 @@ pub(super) struct Fighter {
     pub(super) speed_until: f64,
     pub(super) rapid_until: f64,
     pub(super) special_ready_at: f64,
+    /// Healing short of a whole HP, kept for the next step.
+    pub(super) heal_carry: f64,
     pub(super) next_fire_at: f64,
     pub(super) was_firing: bool,
 
@@ -76,6 +78,7 @@ impl Fighter {
             speed_until: 0.0,
             rapid_until: 0.0,
             special_ready_at: 0.0,
+            heal_carry: 0.0,
             next_fire_at: 0.0,
             was_firing: false,
             controls: Arc::default(),

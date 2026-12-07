@@ -10,13 +10,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::battle::Clock;
-use super::engine::{MAX_HP, NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, TROOP_RADIUS, World, active};
+use super::classes::{CLASS_GRUNT, CLASS_HEAVY, CLASS_MEDIC, CLASS_SCOUT, CLASS_SNIPER, MAX_RADIUS, class_of};
+use super::engine::{NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
 use super::fighter::Input;
 use super::game::Budget;
 use super::view::View;
 use super::{
-    ARENAS, Ace, CRUSTACEAN_BIT, Event, FLAG_PROTECTED, FLAG_REINFORCEMENT, FLAG_SHIELD, Faction, LeadCount, LinkStats,
-    LinkTick, Map, Meter, Runtime, Totals, Troop, Veteran,
+    ARENAS, Ace, CRUSTACEAN_BIT, Event, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT, FLAG_SHIELD, Faction,
+    LeadCount, LinkStats, LinkTick, Map, Meter, PerClass, Runtime, Totals, Troop, Veteran,
 };
 
 /// A Gopher: its ID has no Crustacean bit.
@@ -26,6 +27,10 @@ const LANE: (f64, f64) = (500.0, 200.0);
 const WALL_START: (f64, f64) = (1642.0, 3887.0);
 /// 2026-12-07 16:30 UTC, half an hour into a battle.
 const HALF_PAST: f64 = 1_796_661_000.0;
+
+/// A grunt's HP and radius.
+const MAX_HP: u8 = 100;
+const TROOP_RADIUS: f64 = 20.0;
 
 type Hand = Arc<Mutex<f64>>;
 
@@ -83,10 +88,7 @@ fn tick_clock(hand: &Hand, seconds: f64) {
 
 /// Adds a Crustacean with no task and no spawn protection, so only the test sets its input.
 fn place(world: &mut World, x: f64, y: f64) -> u32 {
-    let id = world.add(false);
-    let troop = world.troops.get_mut(&id).unwrap();
-    (troop.x, troop.y, troop.protected_until) = (x, y, 0.0);
-    id
+    place_as(world, CLASS_GRUNT, x, y)
 }
 
 fn steer(world: &World, id: u32, input: Input) {
@@ -109,6 +111,7 @@ fn shoot(world: &mut World, id: u32) {
         id: world.bullets.next_id,
         shooter: ENEMY,
         faction: 0,
+        class: CLASS_GRUNT,
         x: x + 100.0,
         y,
         angle: PI,
@@ -609,6 +612,15 @@ fn a_wounded_crab_raises_borrow_checker() {
     world.troops.get_mut(&id).unwrap().hp = 60;
     let (input, _) = world.decide(&world.troops[&id]);
     assert!(input.fire && input.special, "{input:?} at 60 HP");
+
+    // A Heavy shields at 60% of its 250 HP.
+    let heavy = place_as(&mut world, CLASS_HEAVY, LANE.0, LANE.1 + 50.0);
+    world.troops.get_mut(&heavy).unwrap().hp = 151;
+    let (input, _) = world.decide(&world.troops[&heavy]);
+    assert!(!input.special, "{input:?} heavy at 151 HP");
+    world.troops.get_mut(&heavy).unwrap().hp = 150;
+    let (input, _) = world.decide(&world.troops[&heavy]);
+    assert!(input.special, "{input:?} heavy at 150 HP");
 }
 
 #[test]
@@ -751,6 +763,7 @@ fn the_peers_stats_join_the_battle_and_stale_ones_are_ignored() {
         id: ours,
         tag: "Calm Crab".to_owned(),
         faction: Faction::Crustaceanz,
+        class: "grunt".to_owned(),
         kills: 3,
         at: 50.0,
     });
@@ -772,9 +785,11 @@ fn the_peers_stats_join_the_battle_and_stale_ones_are_ignored() {
             id: ENEMY,
             tag: "Brave Gopher".to_owned(),
             faction: Faction::Gopherz,
+            class: "grunt".to_owned(),
             kills: 3,
             at: 40.0,
         }),
+        class_aces: PerClass::default(),
         veteran: Some(Veteran {
             id: ENEMY,
             tag: "Brave Gopher".to_owned(),
@@ -831,4 +846,262 @@ fn a_message_budget_allows_a_burst_then_refills_at_sixty_a_second() {
         spend_all(&mut budget, start + std::time::Duration::from_secs(3600)),
         200
     );
+}
+
+/// Adds a Crustacean of the class with no task and no spawn protection.
+fn place_as(world: &mut World, class: u8, x: f64, y: f64) -> u32 {
+    let id = world.add(class, false);
+    let troop = world.troops.get_mut(&id).unwrap();
+    (troop.x, troop.y, troop.protected_until) = (x, y, 0.0);
+    id
+}
+
+/// Sends the world a Gopher bullet of the class at the troop from 100 units to its right.
+fn fire_at(world: &mut World, id: u32, class: u8, dy: f64) {
+    let (x, y) = (world.troops[&id].x, world.troops[&id].y);
+    world.bullets.next_id += 1;
+    world.receive(LinkTick {
+        tick: 1,
+        troops: Vec::new(),
+        events: vec![Event::Bullet {
+            bullet_id: world.bullets.next_id,
+            shooter_id: ENEMY,
+            x: x + 100.0,
+            y: y + dy,
+            angle: PI,
+            class,
+            flags: 0,
+        }],
+    });
+}
+
+#[test]
+fn each_class_spawns_with_its_hp_and_walks_at_its_speed() {
+    for (class, hp, speed) in [
+        (CLASS_GRUNT, 100, 260.0),
+        (CLASS_HEAVY, 250, 170.0),
+        (CLASS_SCOUT, 50, 360.0),
+        (CLASS_SNIPER, 80, 220.0),
+        (CLASS_MEDIC, 100, 260.0),
+    ] {
+        let mut world = world(0);
+        let id = place_as(&mut world, class, LANE.0, LANE.1);
+        assert_eq!((world.troops[&id].hp, world.troops[&id].class), (hp, class));
+        steer(&world, id, walk(0.0));
+
+        run(&mut world, 1.0);
+
+        let x = world.troops[&id].x;
+        assert!(near(x, LANE.0 + speed), "{} walked to x {x}", class_of(class).name);
+    }
+}
+
+#[test]
+fn a_bullet_hits_with_its_shooters_damage_against_the_victims_size() {
+    let mut world = world(0);
+    let grunt = place_as(&mut world, CLASS_GRUNT, LANE.0, LANE.1);
+    let heavy = place_as(&mut world, CLASS_HEAVY, LANE.0 + 600.0, LANE.1);
+
+    fire_at(&mut world, grunt, CLASS_SNIPER, 0.0);
+    // 30 units off center passes a grunt (radius 20) and hits a heavy (radius 40).
+    fire_at(&mut world, grunt, CLASS_GRUNT, 30.0);
+    fire_at(&mut world, heavy, CLASS_GRUNT, 30.0);
+    run(&mut world, 0.25);
+
+    assert_eq!((world.troops[&grunt].hp, world.troops[&heavy].hp), (40, 230));
+}
+
+#[test]
+fn a_bullet_stops_at_its_shooters_range() {
+    let mut world = world(0);
+    world.receive(LinkTick {
+        tick: 1,
+        troops: Vec::new(),
+        events: vec![Event::Bullet {
+            bullet_id: 1,
+            shooter_id: ENEMY,
+            x: LANE.0,
+            y: LANE.1,
+            angle: 0.0,
+            class: CLASS_SCOUT,
+            flags: 0,
+        }],
+    });
+
+    run(&mut world, 0.75);
+    assert_eq!(world.bullets.list.len(), 1, "a scout bullet stopped before 700 units");
+    run(&mut world, 0.05);
+    assert!(world.bullets.list.is_empty(), "a scout bullet flew past 700 units");
+}
+
+#[test]
+fn a_heavy_takes_thirteen_grunt_hits_and_a_scout_three() {
+    for (class, hits) in [(CLASS_HEAVY, 13), (CLASS_SCOUT, 3)] {
+        let mut world = world(0);
+        let id = place_as(&mut world, class, LANE.0, LANE.1);
+        for hit in 1..=hits {
+            shoot(&mut world, id);
+            run(&mut world, 0.15);
+            let alive = world.troops.get(&id).is_some_and(|troop| troop.alive);
+            assert_eq!(alive, hit < hits, "{} after {hit} hits", class_of(class).name);
+        }
+    }
+}
+
+#[test]
+fn a_medic_heals_allies_in_range_up_to_their_max_but_never_itself() {
+    let mut world = world(0);
+    let medic = place_as(&mut world, CLASS_MEDIC, LANE.0, LANE.1);
+    place_as(&mut world, CLASS_MEDIC, LANE.0 + 50.0, LANE.1 + 60.0);
+    let in_range = place_as(&mut world, CLASS_HEAVY, LANE.0 + 140.0, LANE.1);
+    let far = place_as(&mut world, CLASS_GRUNT, LANE.0 + 400.0, LANE.1);
+    let full = place_as(&mut world, CLASS_SCOUT, LANE.0, LANE.1 + 100.0);
+    let alone = place_as(&mut world, CLASS_MEDIC, 250.0, 2300.0);
+    for (id, hp) in [(medic, 50), (in_range, 100), (far, 50), (full, 48), (alone, 50)] {
+        world.troops.get_mut(&id).unwrap().hp = hp;
+    }
+
+    run(&mut world, 2.0);
+
+    // The other Medic heals the first one, and two Medics heal at one Medic's rate.
+    let hp = |id: u32| world.troops[&id].hp;
+    assert_eq!((hp(medic), hp(in_range), hp(far), hp(full)), (60, 110, 50, 50));
+    assert_eq!(hp(alone), 50, "a lone medic healed itself");
+}
+
+/// The classes of the troops added after the ID `after`, in the order they came.
+fn new_classes(world: &World, after: u32) -> Vec<u8> {
+    let mut troops: Vec<_> = world.troops.values().filter(|troop| troop.id > after).collect();
+    troops.sort_by_key(|troop| troop.id);
+    troops.iter().map(|troop| troop.class).collect()
+}
+
+#[test]
+fn the_class_rotation_continues_through_refills_and_restarts_each_battle() {
+    let (mut world, hand) = world_at(20, HALF_PAST + 1740.0);
+    run(&mut world, 0.05);
+    let last = world.troops.keys().max().copied().unwrap();
+    let scouts: Vec<u32> = world
+        .troops
+        .values()
+        .filter(|troop| troop.class == CLASS_SCOUT)
+        .map(|troop| troop.id)
+        .collect();
+    for id in scouts {
+        world.died(id);
+        world.troops.get_mut(&id).unwrap().alive = false;
+    }
+    run(&mut world, 0.1);
+
+    assert_eq!(new_classes(&world, last), [CLASS_GRUNT, CLASS_HEAVY], "refill");
+
+    let last = world.troops.keys().max().copied().unwrap();
+    tick_clock(&hand, 60.0);
+    world.next_battle(Meter::default());
+    run(&mut world, 0.05);
+    let fresh = new_classes(&world, last);
+    assert!(
+        fresh.len() == 20 && fresh[..3] == [CLASS_GRUNT, CLASS_HEAVY, CLASS_GRUNT],
+        "new battle {fresh:?}"
+    );
+}
+
+#[test]
+fn the_bullet_search_covers_the_largest_class() {
+    let largest = (0..5).map(|class| class_of(class).radius).fold(0.0, f64::max);
+    assert!(near(MAX_RADIUS, largest), "MAX_RADIUS {MAX_RADIUS}, largest {largest}");
+}
+
+#[test]
+fn base_troops_take_the_class_rotation() {
+    let mut world = world(20);
+    run(&mut world, 0.05);
+
+    let mut counts = [0; 5];
+    for troop in world.troops.values() {
+        counts[usize::from(troop.class)] += 1;
+    }
+    assert_eq!(counts, [12, 2, 2, 2, 2]);
+    let classes = &world.battle.totals.classes;
+    assert_eq!((classes.grunt.fielded, classes.medic.fielded), (12, 2));
+}
+
+#[test]
+fn kills_deaths_and_aces_are_counted_per_class() {
+    let mut world = world(0);
+    let sniper = place_as(&mut world, CLASS_SNIPER, LANE.0, LANE.1);
+    let grunt = place_as(&mut world, CLASS_GRUNT, LANE.0 + 200.0, LANE.1);
+    let heavy = place_as(&mut world, CLASS_HEAVY, LANE.0 + 400.0, LANE.1);
+
+    world.scored(sniper);
+    world.scored(sniper);
+    world.scored(grunt);
+    world.died(heavy);
+    world.troops.get_mut(&heavy).unwrap().alive = false;
+    let stats = world.link_stats(false, Meter::default());
+
+    let classes = &stats.totals.classes;
+    assert_eq!(
+        (
+            classes.sniper.kills,
+            classes.grunt.kills,
+            classes.heavy.deaths,
+            classes.heavy.fielded
+        ),
+        (2, 1, 1, 1)
+    );
+    let aces = &stats.class_aces;
+    assert_eq!(
+        aces.sniper.as_ref().map(|ace| (ace.id, ace.class.as_str())),
+        Some((sniper, "sniper"))
+    );
+    assert_eq!(aces.grunt.as_ref().map(|ace| ace.id), Some(grunt));
+    assert!(aces.heavy.is_none());
+    assert_eq!(
+        stats.ace.map(|ace| (ace.id, ace.class)),
+        Some((sniper, "sniper".to_owned()))
+    );
+}
+
+#[test]
+fn our_bullets_tell_the_peer_their_class_and_flags() {
+    let mut world = world(0);
+    let id = place_as(&mut world, CLASS_SNIPER, LANE.0, LANE.1);
+    world.troops.get_mut(&id).unwrap().rapid_until = 100.0;
+    world.open(1);
+    steer(&world, id, fire());
+
+    run(&mut world, 0.05);
+
+    let bullets = sent(&world, |event| matches!(event, Event::Bullet { .. }));
+    assert!(
+        matches!(bullets.as_slice(), [Event::Bullet { class: CLASS_SNIPER, flags, .. }] if flags & FLAG_RAPID != 0),
+        "{bullets:?}"
+    );
+}
+
+#[test]
+fn a_medic_walks_to_a_hurt_ally_and_a_sniper_keeps_its_distance() {
+    let mut world = world(0);
+    let medic = place_as(&mut world, CLASS_MEDIC, LANE.0, LANE.1);
+    let hurt = place_as(&mut world, CLASS_GRUNT, LANE.0, LANE.1 + 400.0);
+    world.troops.get_mut(&hurt).unwrap().hp = 40;
+
+    let (input, wander) = world.decide(&world.troops[&medic]);
+    assert!(
+        !wander && input.move_power > 0 && near(input.move_angle, FRAC_PI_2),
+        "{input:?}"
+    );
+
+    let sniper = place_as(&mut world, CLASS_SNIPER, 3000.0, 2500.0);
+    let grunt = place_as(&mut world, CLASS_GRUNT, 3000.0, 2600.0);
+    world.peer.troops.insert(ENEMY, gopher(ENEMY, 3800.0, 2500.0, MAX_HP));
+
+    let (input, _) = world.decide(&world.troops[&sniper]);
+    assert!(
+        input.fire && !near(input.move_angle, input.aim_angle),
+        "sniper {input:?}"
+    );
+    let (input, _) = world.decide(&world.troops[&grunt]);
+    assert!(input.fire && near(input.move_angle, input.aim_angle), "grunt {input:?}");
 }
