@@ -1,11 +1,11 @@
 # Laravel for Rust Application
 
-This is the Crustaceanz game server for Burrow & Borrow, a Laravel for Rust application with no frontend. The Burrow & Borrow client (`WendellAdriel/burrow-and-borrow`) hosts the landing page and the game, and connects here over WebSockets. The Gopherz server (`WendellAdriel/burrow-and-borrow-gopherz`) links to this one so both factions share one arena.
+This is the Crustaceanz game server for Burrow & Borrow, a Laravel for Rust application with no frontend. The Burrow & Borrow client (`WendellAdriel/burrow-and-borrow`) hosts the watch page and the history, and connects here over WebSockets. The Gopherz server (`WendellAdriel/burrow-and-borrow-gopherz`) links to this one so both factions fight on one battlefield.
 
 ## Project Layout
 
 - `src/app.rs` — Application configuration (`Application::configure()`) and routing.
-- `src/routes/game.rs` — The bare routes: `/` redirects to the client, `/ws` serves players, `/link` serves the Gopherz server.
+- `src/routes/game.rs` — The bare routes: `/` redirects to the client, `/ws` serves viewers, `/link` serves the Gopherz server, `/troops` adds crabs, `/stats` serves the battle.
 - `src/http/handlers/` — Request handlers organized by resource.
 - `src/config/` — Application configuration structs (`arena.rs` reads `CLIENT_URL` and `ARENA_LINK_SECRET`).
 - `tests/` — Feature tests (`#[laravel::test]`) and WebSocket tests against a real listener.

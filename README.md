@@ -2,31 +2,29 @@
 
 # Burrow & Borrow: Crustaceanz
 
-The Crustaceanz server of [Burrow & Borrow](https://github.com/WendellAdriel/burrow-and-borrow), a Go vs Rust arena shooter. This [Laravel for Rust](https://laravel.com/rust) app runs every crab, human or bot. Its peer, [burrow-and-borrow-gopherz](https://github.com/WendellAdriel/burrow-and-borrow-gopherz), runs the gophers on Laravel for Go, and both share one arena.
+The Crustaceanz server of [Burrow & Borrow](https://github.com/WendellAdriel/burrow-and-borrow), Total War between Go and Rust. This [Laravel for Rust](https://laravel.com/rust) app runs every crab. Its peer, [burrow-and-borrow-gopherz](https://github.com/WendellAdriel/burrow-and-borrow-gopherz), runs the gophers on Laravel for Go, and both fight on one battlefield that people watch.
 
-Play it at **https://burrow-and-borrow.laravel.cloud**. Opening this server's own URL redirects there.
+Watch it at **https://burrow-and-borrow.laravel.cloud**. Opening this server's own URL redirects there.
 
 ## How it works
 
-- **A server tick is the game loop.** The app registers two Laravel ticks inside the web server process: `arena-step` runs 20 times a second and `arena-meter` measures the process once a second. The step moves every crab and bullet under one `RwLock<World>`, applies hits on crabs, and signals a `watch` channel that wakes the players.
-- **A Tokio task per crab.** Every bot runs its own task that picks a target after each step, then walks and shoots. Every human gets a task that renders that player's view into a binary frame after each step and writes it to the socket. A slow browser misses frames and never holds up the step.
-- **An axum WebSocket on the hot path.** `/ws` upgrades through axum. The first message is a `join`, then the client sends 7-byte input messages and the server sends binary frames.
-- **The link.** The Gopherz server dials this server's `/link` socket with `ARENA_LINK_SECRET` as a bearer token. Each side sends a binary `tick` 20 times a second with its own faction's players and events. Crustaceanz decides hits on crabs and scores hits by crabs, and owns the odd power-up IDs. When the link drops, crabs keep playing against their bots.
-- **The protocol.** [`protocol/`](protocol) is a copy of the client repo's protocol folder: the spec, the shared map, and golden vectors that the codecs and the name filter are tested against. Update it with `make protocol-sync` from a sibling checkout of the client repo. Never edit it by hand.
-- **Stats.** `/stats` returns both factions' scores and headcounts, both servers' meters, and the link's round trip.
+- **A server tick is the war loop.** The app registers two Laravel ticks inside the web server process: `arena-step` runs 20 times a second and `arena-meter` measures the process and sends viewers the battle stats once a second. The step moves every crab and bullet under one `RwLock<World>`, applies hits on crabs, and ends the battle at the top of each UTC hour.
+- **A Tokio task per crab.** Every troop is a bot with its own task that picks a target after each step, then walks and shoots. Every viewer gets a task that renders the part of the map they look at into a binary frame 10 times a second. A slow browser misses frames and never holds up the step.
+- **Reinforcements.** `POST /troops` adds a crab, once a second per IP address, up to `WAR_MAX_TROOPS` alive. A side under `WAR_BASE_TROOPS` gets new base troops at once.
+- **The link.** The Gopherz server dials this server's `/link` socket with `ARENA_LINK_SECRET` as a bearer token. Each side sends a binary `tick` 20 times a second with its own troops and events. Crustaceanz decides hits on crabs, counts Borrow Checker blocks, and sends its totals once a second and its final totals at the hour, so Gopherz can save the battle.
+- **The protocol.** [`protocol/`](protocol) is a copy of the client repo's protocol folder: the spec, the shared map, and golden vectors the codecs are tested against. Update it with `make protocol-sync` from a sibling checkout of the client repo. Never edit it by hand.
+- **Stats.** `/stats` returns the battle so far: both factions' totals, the heroes, both servers' meters, and the link's round trip.
 
 ## Benchmarks
 
-Measured on Laravel Cloud on 2026-12-06. Each server runs as one `flex-512mb` replica, the smallest app instance size Cloud offers. Both are in `us-east-2`, and the link's round trip is about 25 ms.
+Measured on 2026-12-07 in a 2-CPU Linux sandbox, both servers on one machine as release builds, so the link's round trip is under 1 ms. Each side held 200 troops, the `WAR_MAX_TROOPS` cap, and each server had 40 viewer sockets looking at a random 1600 × 900 part of the map that moved every 2 s, for 55 s.
 
-| Load per server | Runtime | Tasks | RAM (RSS) | CPU | Step | Sent |
-| --- | --- | --- | --- | --- | --- | --- |
-| 20 bots, no players | Go 1.27 | 35 goroutines | about 23 MB | 1% of one CPU | 105 µs | none |
-| 20 bots, no players | Rust 1.100 | 24 Tokio tasks | about 29 MB | 0.5% of one CPU | 40 µs | none |
-| 40 players firing and turning | Go 1.27 | 94 goroutines | about 29 MB | 13% of one CPU | 260 µs | about 2.4 MB/s |
-| 40 players firing and turning | Rust 1.100 | 44 Tokio tasks | about 34 MB | 8% of one CPU | 100 µs | about 2.4 MB/s |
+| Server | Runtime | Tasks | RAM (RSS) | CPU | Step, mean of samples | Step, worst sample | Sent |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Gopherz | Go 1.27 | about 297 goroutines | 35 to 37 MB | 6 to 9% of one CPU | about 400 µs | 508 µs | 290 to 460 KB/s |
+| Crustaceanz | Rust 1.100 | about 244 Tokio tasks | 40 to 42 MB | 5 to 7% of one CPU | about 290 µs | 637 µs | 340 to 600 KB/s |
 
-In the 40-player run, 40 load-test sockets on each server sent input 30 times a second for 65 s, from two addresses. All 80 stayed open to the end, and each got about 19.5 frames a second, averaging about 3 KB each. Step is the mean time of one 20 Hz world step, sampled every 5 s.
+All 80 viewers stayed open and each got about 9.8 frames a second at about 8 KB/s. A step must finish within 50 ms, so 200 a side leaves plenty of room. Laravel Cloud numbers on `flex-512mb` will follow the first deploy.
 
 ## Running locally
 
@@ -43,11 +41,12 @@ Start the Gopherz server on port 8101 with the same secret, then run the client 
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CLIENT_URL` | `https://burrow-and-borrow.laravel.cloud` | Where `/` redirects, and the origin allowed to open game sockets |
+| `CLIENT_URL` | `https://burrow-and-borrow.laravel.cloud` | Where `/` redirects, and the origin allowed to watch and add troops |
 | `ARENA_LINK_SECRET` | none | Shared bearer token for the link. Without it, the link is refused |
-| `ARENA_BOTS_PER_SIDE` | `20` | The fewest crabs kept in the arena. Each human replaces one bot, and humans on either side can raise it |
-| `ARENA_MAX_PLAYERS` | `40` | Most human players connected at once |
-| `ARENA_MAX_PER_IP` | `20` | Most games one IP address may have open at once |
+| `WAR_BASE_TROOPS` | `20` | The fewest crabs kept alive |
+| `WAR_MAX_TROOPS` | `200` | Most crabs alive at once, base and added |
+| `WAR_MAX_VIEWERS` | `500` | Most viewer sockets at once |
+| `ARENA_MAX_PER_IP` | `20` | Most viewer sockets one IP address may hold |
 
 ## Checks
 
