@@ -432,7 +432,7 @@ fn reinforcements_stop_at_the_cap_and_wait_a_second_per_address() {
     let (home, office): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
 
     for address in [home, office] {
-        let troop = world.reinforce(address).unwrap();
+        let troop = world.reinforce(address, CLASS_GRUNT).unwrap();
         let zone = &world.map.spawns.crustaceanz;
         assert!(
             troop.flags & FLAG_REINFORCEMENT != 0
@@ -444,12 +444,12 @@ fn reinforcements_stop_at_the_cap_and_wait_a_second_per_address() {
 
     tick_clock(&hand, 0.4);
     assert!(
-        matches!(world.reinforce(home), Err(NotAdded::Wait(wait)) if near(wait, 0.6)),
+        matches!(world.reinforce(home, CLASS_GRUNT), Err(NotAdded::Wait(wait)) if near(wait, 0.6)),
         "a second troop 400 ms later should wait 600 ms"
     );
     tick_clock(&hand, 0.6);
     assert_eq!(
-        world.reinforce(home),
+        world.reinforce(home, CLASS_GRUNT),
         Err(NotAdded::Full),
         "a sixth troop past the cap of 5"
     );
@@ -457,7 +457,10 @@ fn reinforcements_stop_at_the_cap_and_wait_a_second_per_address() {
     assert_eq!((totals.fielded, totals.reinforcements, totals.peak_alive), (5, 2, 5));
 
     world.troops.values_mut().next().unwrap().alive = false;
-    assert!(world.reinforce(home).is_ok(), "a refused add started the cooldown");
+    assert!(
+        world.reinforce(home, CLASS_GRUNT).is_ok(),
+        "a refused add started the cooldown"
+    );
 }
 
 #[test]
@@ -1104,4 +1107,60 @@ fn a_medic_walks_to_a_hurt_ally_and_a_sniper_keeps_its_distance() {
     );
     let (input, _) = world.decide(&world.troops[&grunt]);
     assert!(input.fire && near(input.move_angle, input.aim_angle), "grunt {input:?}");
+}
+
+#[test]
+fn each_class_waits_its_own_time_per_address() {
+    let (mut world, hand) = world_at(0, HALF_PAST);
+    world.sides.max = 100;
+    let home: IpAddr = "10.0.0.1".parse().unwrap();
+    for class in [CLASS_GRUNT, CLASS_HEAVY, CLASS_SCOUT, CLASS_SNIPER, CLASS_MEDIC] {
+        let troop = world.reinforce(home, class).unwrap();
+        assert_eq!((troop.class, troop.hp), (class, class_of(class).hp));
+    }
+
+    tick_clock(&hand, 1.0);
+    for (class, wait) in [
+        (CLASS_SCOUT, 1.0),
+        (CLASS_SNIPER, 2.0),
+        (CLASS_MEDIC, 2.0),
+        (CLASS_HEAVY, 4.0),
+    ] {
+        assert!(
+            matches!(world.reinforce(home, class), Err(NotAdded::Wait(left)) if near(left, wait)),
+            "{} should wait {wait} s",
+            class_of(class).name
+        );
+    }
+    assert!(world.reinforce(home, CLASS_GRUNT).is_ok(), "a grunt a second later");
+}
+
+#[test]
+fn a_side_fields_at_most_twenty_heavies_and_a_refused_add_starts_no_wait() {
+    let (mut world, hand) = world_at(0, HALF_PAST);
+    world.sides.max = 100;
+    for i in 0..20_u8 {
+        assert!(
+            world.reinforce(IpAddr::from([10, 0, 0, i]), CLASS_HEAVY).is_ok(),
+            "heavy {i}"
+        );
+    }
+    let late = IpAddr::from([10, 0, 1, 1]);
+
+    assert_eq!(world.reinforce(late, CLASS_HEAVY), Err(NotAdded::ClassFull));
+    assert!(
+        world.reinforce(late, CLASS_GRUNT).is_ok(),
+        "a grunt from the refused address"
+    );
+    let heavy = world
+        .troops
+        .values_mut()
+        .find(|troop| troop.class == CLASS_HEAVY)
+        .unwrap();
+    heavy.alive = false;
+    tick_clock(&hand, 0.001);
+    assert!(
+        world.reinforce(late, CLASS_HEAVY).is_ok(),
+        "a heavy after one died, with no wait"
+    );
 }

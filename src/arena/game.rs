@@ -187,10 +187,10 @@ impl Game {
     ///
     /// # Errors
     ///
-    /// Returns why no troop was added: the address added one less than a second ago, or the side is
-    /// at its cap.
-    pub fn reinforce(self: &Arc<Self>, address: IpAddr) -> Result<Troop, NotAdded> {
-        let troop = self.write().reinforce(address)?;
+    /// Returns why no troop was added: the address added one of the class within the class's wait,
+    /// the side is at its cap, or it has its most Heavies.
+    pub fn reinforce(self: &Arc<Self>, address: IpAddr, class: u8) -> Result<Troop, NotAdded> {
+        let troop = self.write().reinforce(address, class)?;
         laravel::task::spawn(Arc::clone(self).run_bot(troop.id));
 
         Ok(troop)

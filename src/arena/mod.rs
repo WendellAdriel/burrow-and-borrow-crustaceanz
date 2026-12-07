@@ -20,7 +20,8 @@ mod view;
 
 pub use battle::Clock;
 pub use classes::{
-    CLASS_GRUNT, CLASS_HEAVY, CLASS_MEDIC, CLASS_SCOUT, CLASS_SNIPER, Class, ClassTotals, PerClass, class_of,
+    CLASS_GRUNT, CLASS_HEAVY, CLASS_MEDIC, CLASS_SCOUT, CLASS_SNIPER, Class, ClassTotals, PerClass, class_named,
+    class_of,
 };
 pub use engine::{NotAdded, TICK_RATE};
 pub use frame::{

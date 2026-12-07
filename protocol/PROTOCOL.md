@@ -258,14 +258,18 @@ A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes":
 
 ## Adding troops
 
-`POST /troops` on a faction's server adds one troop to that faction. It needs no body, which keeps it a simple request with no CORS preflight, and answers with the client's `Access-Control-Allow-Origin`.
+`POST /troops?class=heavy` on a faction's server adds one troop of the class to that faction. `class` is one of `grunt`, `heavy`, `scout`, `sniper` or `medic`, and a grunt when left out. It needs no body, which keeps it a simple request with no CORS preflight, and answers with the client's `Access-Control-Allow-Origin`.
 
-| Status | Body                                                                                            | Meaning                                  |
-| ------ | ----------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| 201    | `{ "id": 2147483693, "tag": "Brave Pincer", "faction": "crustaceanz", "x": 7700.5, "y": 2410 }` | added, here is where it starts           |
-| 429    | `{ "message": "...", "retryAfterMillis": 400 }`                                                 | one add per second per IP on each server |
-| 409    | `{ "message": "..." }`                                                                          | the faction is at its cap                |
-| 403    |                                                                                                 | another Origin                           |
+| Status | Body                                                                                                              | Meaning                                      |
+| ------ | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| 201    | `{ "id": 2147483693, "tag": "Brave Pincer", "faction": "crustaceanz", "class": "heavy", "x": 7700.5, "y": 2410 }` | added, here is where it starts               |
+| 429    | `{ "message": "...", "retryAfterMillis": 400 }`                                                                   | the class's wait per IP has not passed yet   |
+| 409    | `{ "message": "..." }`                                                                                            | the faction is at its cap, or has 20 heavies |
+| 422    | `{ "message": "..." }`                                                                                            | an unknown class                             |
+| 403    |                                                                                                                   | another Origin                               |
+
+- **Waits**: each IP waits between the troops of one class it adds on a server: grunt 1 s, scout 2 s, sniper and medic 3 s, heavy 5 s. Each class waits on its own, and a refused add starts no wait.
+- **Heavies**: a faction has at most 20 heavies alive, inside its cap.
 
 ## Rules on the wire
 
@@ -282,7 +286,7 @@ A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes":
     | sniper | 20     | 80  | 220   | 60     | 1600  | 1.25 s     | 1600      |
     | medic  | 20     | 100 | 260   | 10     | 700   | 0.4 s      | 900       |
 
-    Rapid fire halves the fire interval. Base troops take their class from a rotation of ten that restarts each battle: grunt, heavy, grunt, scout, grunt, sniper, grunt, medic, grunt, grunt. Reinforcements are grunts.
+    Rapid fire halves the fire interval. Base troops take their class from a rotation of ten that restarts each battle: grunt, heavy, grunt, scout, grunt, sniper, grunt, medic, grunt, grunt. Reinforcements take the class the viewer chose.
 
 - **Medics** heal every other living troop of their faction within 150 units of them (center to center) by 5 HP a second, up to the troop's class HP. A troop near several Medics still heals 5 HP a second, and a Medic never heals itself.
 - **Bullets** fly in a straight line at 900 units/s for their class's range from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.

@@ -426,6 +426,63 @@ async fn a_viewer_adds_a_crustacean_once_a_second(app: Application) {
 }
 
 #[laravel::test]
+async fn a_viewer_chooses_the_class_of_their_crustacean(app: Application) {
+    let add = |path: &'static str| app.post(path).header("origin", CLIENT_URL).with_ip([203, 0, 113, 9]);
+
+    let response = add("/troops?class=sniper").await;
+    response.assert_created();
+    assert_eq!(response.json()["class"], json!("sniper"));
+    let response = add("/troops?class=sniper").await;
+    response.assert_status(429);
+    assert_eq!(response.json()["message"], json!("wait before adding another sniper"));
+    let response = add("/troops").await;
+    response.assert_created();
+    assert_eq!(response.json()["class"], json!("grunt"));
+    let response = add("/troops?class=wizard").await;
+    response
+        .assert_status(422)
+        .assert_header("access-control-allow-origin", CLIENT_URL);
+    assert_eq!(
+        response.json()["message"],
+        json!("unknown class, use grunt, heavy, scout, sniper or medic")
+    );
+}
+
+#[laravel::test]
+async fn a_side_takes_at_most_twenty_heavies() {
+    let app = app::testing::configure()
+        .with_envs([("WAR_MAX_TROOPS", "100")])
+        .create();
+
+    for i in 1..=20 {
+        app.post("/troops?class=heavy")
+            .header("origin", CLIENT_URL)
+            .with_ip([203, 0, 113, i])
+            .await
+            .assert_created();
+    }
+    let response = app
+        .post("/troops?class=heavy")
+        .header("origin", CLIENT_URL)
+        .with_ip([203, 0, 113, 99])
+        .await;
+    response
+        .assert_status(409)
+        .assert_header("access-control-allow-origin", CLIENT_URL);
+    assert_eq!(
+        response.json()["message"],
+        json!("Crustaceanz already has its 20 heavies")
+    );
+    let response = app
+        .post("/troops?class=")
+        .header("origin", CLIENT_URL)
+        .with_ip([203, 0, 113, 99])
+        .await;
+    response.assert_created();
+    assert_eq!(response.json()["class"], json!("grunt"));
+}
+
+#[laravel::test]
 async fn crustaceanz_refuses_troops_past_its_cap() {
     let app = app::testing::configure().with_envs([("WAR_MAX_TROOPS", "1")]).create();
 

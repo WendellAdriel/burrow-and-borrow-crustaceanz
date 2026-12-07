@@ -6,7 +6,9 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use super::battle::{Clock, Running};
-use super::classes::{BASE_ROTATION, CLASS_GRUNT, CLASS_MEDIC, HEAL_RANGE, HEAL_RATE, MAX_RADIUS, class_of};
+use super::classes::{
+    BASE_ROTATION, CLASS_HEAVY, CLASS_MEDIC, HEAL_RANGE, HEAL_RATE, MAX_HEAVIES, MAX_RADIUS, class_of,
+};
 use super::fighter::Fighter;
 use super::geometry::segment_circle;
 use super::peer::Peer;
@@ -43,18 +45,19 @@ pub(super) fn reached(now: f64, deadline: f64) -> bool {
     now >= deadline - TIME_SLACK
 }
 
-/// How long an IP address waits between the troops it adds, in seconds.
-const ADD_COOLDOWN: f64 = 1.0;
-
 /// Why `reinforce` added no troop.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum NotAdded {
-    /// The address added a troop less than a second ago; it may retry after these seconds.
-    #[error("one troop a second per address, retry in {0} s")]
+    /// The address added a troop of the class less than the class's wait ago. It may retry after
+    /// these seconds.
+    #[error("wait before adding another troop of this class, retry in {0} s")]
     Wait(f64),
     /// Crustaceanz already has its maximum of troops alive.
     #[error("the side is full")]
     Full,
+    /// Crustaceanz already has its most Heavies alive.
+    #[error("the side has its most heavies")]
+    ClassFull,
 }
 
 #[derive(Debug, Clone)]
@@ -126,7 +129,7 @@ pub(super) struct Sides {
 #[derive(Debug)]
 pub(super) struct World {
     pub(super) map: Map,
-    sides: Sides,
+    pub(super) sides: Sides,
     pub(super) clock: Clock,
     /// Names this run of the server, so the peer can tell a restart.
     pub(super) process: String,
@@ -139,8 +142,9 @@ pub(super) struct World {
     pub(super) peer: Peer,
     pub(super) battle: Running,
     pub(super) viewers: usize,
-    /// When each address last added a troop, by the wall clock, kept for `ADD_COOLDOWN`.
-    added: HashMap<IpAddr, f64>,
+    /// When each address last added a troop of each class, by the wall clock, kept for the class's
+    /// wait.
+    added: HashMap<(IpAddr, u8), f64>,
     next_id: u32,
 }
 
@@ -234,21 +238,33 @@ impl World {
         self.troops.values().filter(|troop| troop.alive).count()
     }
 
-    /// Adds a troop to Crustaceanz for a viewer at `address`: one a second per address, while the
-    /// side is under its cap. Returns its record; the troop needs a task.
-    pub(super) fn reinforce(&mut self, address: IpAddr) -> Result<Troop, NotAdded> {
+    /// Adds a troop of the class to Crustaceanz for a viewer at `address`, after the class's wait
+    /// per address, while the side is under its cap and its Heavy cap. A refused add starts no wait.
+    /// Returns its record. The troop needs a task.
+    pub(super) fn reinforce(&mut self, address: IpAddr, class: u8) -> Result<Troop, NotAdded> {
         let now = self.clock.now();
-        if let Some(&at) = self.added.get(&address)
-            && now - at < ADD_COOLDOWN
+        let wait = class_of(class).wait;
+        if let Some(&at) = self.added.get(&(address, class))
+            && now - at < wait
         {
-            return Err(NotAdded::Wait(ADD_COOLDOWN - (now - at)));
+            return Err(NotAdded::Wait(wait - (now - at)));
         }
         if self.alive() >= self.sides.max {
             return Err(NotAdded::Full);
         }
-        self.added.retain(|_, at| now - *at < ADD_COOLDOWN);
-        self.added.insert(address, now);
-        let id = self.add(CLASS_GRUNT, true);
+        if class == CLASS_HEAVY
+            && self
+                .troops
+                .values()
+                .filter(|troop| troop.alive && troop.class == CLASS_HEAVY)
+                .count()
+                >= MAX_HEAVIES
+        {
+            return Err(NotAdded::ClassFull);
+        }
+        self.added.retain(|&(_, other), at| now - *at < class_of(other).wait);
+        self.added.insert((address, class), now);
+        let id = self.add(class, true);
 
         Ok(self.troops[&id].record(self.now))
     }

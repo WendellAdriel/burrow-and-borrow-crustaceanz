@@ -21,6 +21,8 @@ pub struct Class {
     pub sight: f64,
     /// How close a bot lets the nearest enemy come before it sidesteps.
     pub keep_away: f64,
+    /// Seconds an IP address waits between the troops of this class it adds.
+    pub wait: f64,
 }
 
 const CLASSES: [Class; 5] = [
@@ -34,6 +36,7 @@ const CLASSES: [Class; 5] = [
         fire_interval: 0.25,
         sight: 900.0,
         keep_away: 300.0,
+        wait: 1.0,
     },
     Class {
         name: "heavy",
@@ -45,6 +48,7 @@ const CLASSES: [Class; 5] = [
         fire_interval: 0.5,
         sight: 900.0,
         keep_away: 300.0,
+        wait: 5.0,
     },
     Class {
         name: "scout",
@@ -56,6 +60,7 @@ const CLASSES: [Class; 5] = [
         fire_interval: 0.25,
         sight: 1300.0,
         keep_away: 300.0,
+        wait: 2.0,
     },
     Class {
         name: "sniper",
@@ -67,6 +72,7 @@ const CLASSES: [Class; 5] = [
         fire_interval: 1.25,
         sight: 1600.0,
         keep_away: 900.0,
+        wait: 3.0,
     },
     Class {
         name: "medic",
@@ -78,9 +84,12 @@ const CLASSES: [Class; 5] = [
         fire_interval: 0.4,
         sight: 900.0,
         keep_away: 300.0,
+        wait: 3.0,
     },
 ];
 
+/// The most Heavies a side has alive at once.
+pub(super) const MAX_HEAVIES: usize = 20;
 /// The largest class radius, so a bullet's search covers every troop it can touch.
 pub(super) const MAX_RADIUS: f64 = 40.0;
 /// A Medic heals every other ally this close.
@@ -102,6 +111,15 @@ pub(super) const BASE_ROTATION: [u8; 10] = [
     CLASS_GRUNT,
     CLASS_GRUNT,
 ];
+
+/// The wire number of the class named `name`, or `None` for an unknown name.
+#[must_use]
+pub fn class_named(name: &str) -> Option<u8> {
+    CLASSES
+        .iter()
+        .position(|class| class.name == name)
+        .and_then(|index| u8::try_from(index).ok())
+}
 
 /// The class with the wire number `class`. An unknown number fights as a grunt.
 #[must_use]
