@@ -1,9 +1,9 @@
-# Burrow & Borrow protocol, version 2
+# Burrow & Borrow protocol, version 3
 
 This folder is the source of truth for every message between the watch page and the two servers, and between the two servers. The Gopherz (Go) and Crustaceanz (Rust) servers keep a copy of this folder, updated with `make protocol-sync`. Never edit those copies by hand.
 
 - `PROTOCOL.md`: this document.
-- `map.json`: the battlefield, shared by both servers and the client. `make map` in the client repo writes it from `scripts/generate-map.mjs`, which uses a fixed seed.
+- `maps/<arena>.json`: the five battlefields (`forest`, `desert`, `snow`, `swamp`, `ruins`), shared by both servers and the client. `make map` in the client repo writes them from `scripts/generate-map.mjs`, which uses a fixed seed per arena. Each map is mirrored left to right, so neither side gets better ground.
 - `tags.json`: the words troop tags are made of.
 - `vectors/*.json`: golden vectors. Every codec is tested against them. Regenerate them with `make vectors` in the client repo, which runs `scripts/generate-protocol-vectors.mjs`, an encoder kept separate from every codec.
 
@@ -37,11 +37,13 @@ Version 2 turns the arena into a war people watch. Nobody plays. Each server run
 - **Bad numbers**: encoders write `0` for a position that is NaN, and for an angle that is NaN, infinite, or so large that `angle × 32768 / π` is `2^62` or more.
 - **Rounding** is half away from zero in every language. JavaScript's `Math.round` rounds `-0.5` to `0`, so the client rounds the absolute value and restores the sign.
 - **Tags**: every troop has a tag of an adjective and a noun from `tags.json`, such as `Brave Pincer`. The wire carries the two indices. The adjective comes from `adjectives` and the noun from the troop's faction list in `nouns`. Tags may repeat. In JSON a tag is the joined string, at most 16 bytes.
-- **Power-up kinds**: `1` speed, `2` rapid fire.
+- **Power-up kinds**: `1` speed, `2` rapid fire, `3` medkit, `4` damage, `5` ricochet, `6` overshield, `7` rally. In JSON they are lowercase names.
+- **Classes**: `0` grunt, `1` heavy, `2` scout, `3` sniper, `4` medic. In JSON they are those names.
+- **Arenas**: a battle's arena is `["forest", "desert", "snow", "swamp", "ruins"][floor(battle / 3600) mod 5]`, so both servers and the client agree without saying so. `vectors/arenas.json` pins the order.
 
 ## Troop record
 
-Shared by viewer frames and the link `tick`. Always 14 bytes.
+Shared by viewer frames and the link `tick`. Always 15 bytes.
 
 | Field     | Type | Notes                          |
 | --------- | ---- | ------------------------------ |
@@ -52,8 +54,9 @@ Shared by viewer frames and the link `tick`. Always 14 bytes.
 | flags     | u8   | bits below                     |
 | adjective | u8   | index into `adjectives`        |
 | noun      | u8   | index into the faction's nouns |
+| class     | u8   | the troop's class              |
 
-Flags: bit 0 `reinforcement` (a viewer added it), bit 1 `shield` (Borrow Checker), bit 2 `protected` (spawn protection), bit 3 `speed`, bit 4 `rapid`. Decoders keep the byte as sent and act only on the bits they know.
+Flags: bit 0 `reinforcement` (a viewer added it), bit 1 `shield` (Borrow Checker), bit 2 `protected` (spawn protection), bit 3 `speed`, bit 4 `rapid`, bit 5 `damage`, bit 6 `ricochet`, bit 7 `overshield`. Decoders keep the flags and the class as sent and act only on the values they know.
 
 ## Viewer to server
 
@@ -100,7 +103,7 @@ Each troop alive on either side: `u8 x`, `u8 y`, `u8 faction`. `x` and `y` are c
 ### Text messages
 
 ```json
-{ "type": "welcome", "protocol": 2, "server": "gopherz" }
+{ "type": "welcome", "protocol": 3, "server": "gopherz", "arena": "snow" }
 { "type": "battle", ...battle }
 ```
 
@@ -134,7 +137,7 @@ Every tick lists every troop of the sender's faction, alive or dead this step, s
 ### Text messages
 
 ```json
-{ "type": "hello", "protocol": 2, "faction": "gopherz" }
+{ "type": "hello", "protocol": 3, "faction": "gopherz" }
 { "type": "stats", "battle": 1796659200, "process": "4f1c9a2e", "final": false, ...faction stats }
 ```
 
@@ -174,6 +177,8 @@ The `battle` message, `GET /stats` (the same object without `type`), and saved b
 ```json
 {
     "id": 1796659200,
+    "arena": "snow",
+    "airdrop": { "x": 4000, "y": 1300, "kind": "overshield" },
     "startedAt": "2026-12-07T16:00:00Z",
     "endsAt": "2026-12-07T17:00:00Z",
     "linkUp": true,
@@ -257,6 +262,7 @@ A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes":
 - **Mirrors**: each server keeps the other faction's troops from the latest `tick` and shows them in frames. It never moves, damages, or credits them itself.
 - **Bullets** fly in a straight line at 900 units/s for 900 units from the `bullet` event's position and stop at the first obstacle. The map is static and shared, so both servers trace the same path.
 - **Hits**: only the victim's server decides a hit. It applies 20 damage and sends `hit`, then `kill` when HP reaches 0. A shielded or spawn-protected troop is never hit, and the bullet flies on. The shooter's server removes the bullet and counts the hit and the kill.
+- **Airdrop**: every 10 minutes of a battle, at minute 0, 10, ... 50, a crate lands at the map's next `airdrops` spot on the center line. It holds ricochet, overshield or damage, in that order. Drop `n` has power-up ID `254 + n mod 2`, so Gopherz owns the even drops and Crustaceanz the odd ones, and it is claimed and picked up like any power-up. It never comes back. `battle.airdrop` is the crate waiting on the map, or `null`.
 - **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz odd IDs, each on its own half of the map. A troop touching another server's power-up makes its server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A power-up comes back with `spawn` 20 s after a pickup and lasts 8 s on the troop.
 - **Specials** have a 15 s cooldown. Goroutine Burst fires 12 bullets in a 60° fan around the aim, each sent as a `bullet` event after a `special` event. Borrow Checker sets the `shield` flag for 1 s.
 - **Link loss**: each side keeps its war going against nobody, clears `linkUp`, and forgets the other side's troops, bullets, and power-ups.

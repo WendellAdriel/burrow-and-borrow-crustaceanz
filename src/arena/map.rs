@@ -1,6 +1,21 @@
 use serde::Deserialize;
 
-const MAP_JSON: &str = include_str!("../../protocol/map.json");
+/// The arenas in the order battles take them, one per UTC hour, with their maps.
+pub const ARENAS: [&str; 5] = ["forest", "desert", "snow", "swamp", "ruins"];
+const MAPS: [&str; 5] = [
+    include_str!("../../protocol/maps/forest.json"),
+    include_str!("../../protocol/maps/desert.json"),
+    include_str!("../../protocol/maps/snow.json"),
+    include_str!("../../protocol/maps/swamp.json"),
+    include_str!("../../protocol/maps/ruins.json"),
+];
+
+/// The arena of the battle that starts at the Unix second `battle`.
+#[must_use]
+pub fn arena_for(battle: i64) -> &'static str {
+    // A modulo of 5 always fits the index.
+    ARENAS[battle.div_euclid(3600).rem_euclid(5) as usize]
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Rect {
@@ -27,6 +42,37 @@ pub enum Obstacle {
 pub enum PowerUpKind {
     Speed,
     Rapid,
+    Medkit,
+    Damage,
+    Ricochet,
+    Overshield,
+    Rally,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ZoneKind {
+    /// Troops slide on it.
+    Ice,
+    /// Troops wade through it slowly.
+    Water,
+}
+
+/// A patch of terrain.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Zone {
+    pub kind: ZoneKind,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// A place on the map, such as where an airdrop lands.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -43,15 +89,20 @@ pub struct Spawns {
     pub crustaceanz: Rect,
 }
 
-/// The shared arena from `protocol/map.json`.
+/// A shared battlefield from `protocol/maps`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Map {
+    pub arena: String,
     pub width: f64,
     pub height: f64,
     pub spawns: Spawns,
     pub obstacles: Vec<Obstacle>,
     pub power_ups: Vec<PowerUpSpot>,
+    pub zones: Vec<Zone>,
+    pub airdrops: Vec<Spot>,
+    pub fog: bool,
+    pub sandstorm: bool,
     #[serde(skip)]
     pub(super) cols: usize,
     /// For every grid square, the obstacles that overlap it.
@@ -60,13 +111,16 @@ pub struct Map {
 }
 
 impl Map {
-    /// Parses the `protocol/map.json` compiled into the binary.
+    /// Parses the arena's map from `protocol/maps`, compiled into the binary.
     ///
     /// # Errors
     ///
-    /// Returns an error when the map file does not match this layout.
-    pub fn load() -> serde_json::Result<Self> {
-        let mut map: Self = serde_json::from_str(MAP_JSON)?;
+    /// Returns an error for an unknown arena, or when the map file does not match this layout.
+    pub fn load(arena: &str) -> serde_json::Result<Self> {
+        let Some(index) = ARENAS.iter().position(|name| *name == arena) else {
+            return Err(serde::de::Error::custom(format!("unknown arena {arena}")));
+        };
+        let mut map: Self = serde_json::from_str(MAPS[index])?;
         map.index();
 
         Ok(map)

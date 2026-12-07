@@ -232,6 +232,8 @@ impl World {
         ours.alive = count(self.alive());
         let mut merged = Battle {
             id: battle.id,
+            arena: self.map.arena.clone(),
+            airdrop: None,
             started_at: battle.started_at(),
             ends_at: battle.ends_at(),
             link_up: self.linked(),

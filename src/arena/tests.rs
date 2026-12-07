@@ -1,6 +1,6 @@
 //! Engine tests. Expected numbers come from the war rules: radius 20, speed 260/s, bullets 900/s for
 //! 900 units, 20 damage, a shot every 250 ms (125 ms with Rapid Fire), a 15 s special cooldown, a
-//! 1 s shield, and no respawns. Spots come from protocol/map.json, the same ones the Gopherz tests
+//! 1 s shield, and no respawns. Spots come from protocol/maps/forest.json, the same ones the Gopherz tests
 //! use: the lane along y 200 from x 500 to 1600 is clear, and the log at x 1802, y 3857 has open
 //! ground to its left.
 
@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::battle::Clock;
-use super::engine::{MAX_HP, NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
+use super::engine::{MAX_HP, NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, TROOP_RADIUS, World, active};
 use super::fighter::Input;
 use super::game::Budget;
 use super::view::View;
 use super::{
-    Ace, CRUSTACEAN_BIT, Event, FLAG_PROTECTED, FLAG_REINFORCEMENT, FLAG_SHIELD, Faction, LeadCount, LinkStats,
+    ARENAS, Ace, CRUSTACEAN_BIT, Event, FLAG_PROTECTED, FLAG_REINFORCEMENT, FLAG_SHIELD, Faction, LeadCount, LinkStats,
     LinkTick, Map, Meter, Runtime, Totals, Troop, Veteran,
 };
 
@@ -38,9 +38,43 @@ fn world_at(base: usize, at: f64) -> (World, Hand) {
     let hand = Arc::new(Mutex::new(at));
     let read = Arc::clone(&hand);
     let clock = Clock::new(move || *read.lock().unwrap_or_else(PoisonError::into_inner));
-    let world = World::new(Map::load().unwrap(), Sides { base, max: 5 }, clock);
+    let world = World::new(Map::load("forest").unwrap(), Sides { base, max: 5 }, clock);
 
     (world, hand)
+}
+
+#[test]
+fn every_arena_leaves_spawns_power_ups_and_airdrops_clear() {
+    for arena in ARENAS {
+        let map = Map::load(arena).unwrap();
+        for zone in [&map.spawns.gopherz, &map.spawns.crustaceanz] {
+            for i in 0..400_u32 {
+                let x = zone.x + TROOP_RADIUS + f64::from(i % 20) * (zone.w - 2.0 * TROOP_RADIUS) / 19.0;
+                let y = zone.y + TROOP_RADIUS + f64::from(i / 20) * (zone.h - 2.0 * TROOP_RADIUS) / 19.0;
+                assert!(
+                    !map.blocked(x, y, TROOP_RADIUS),
+                    "{arena}: spawn {zone:?} blocked at ({x}, {y})"
+                );
+            }
+        }
+        for spot in &map.power_ups {
+            let twin = &map.power_ups[usize::from(spot.id ^ 1)];
+            assert!(
+                !map.blocked(spot.x, spot.y, TROOP_RADIUS),
+                "{arena}: {spot:?} is blocked"
+            );
+            assert!(
+                twin.x == map.width - spot.x && twin.y == spot.y && twin.kind == spot.kind,
+                "{arena}: {spot:?}"
+            );
+        }
+        for drop in &map.airdrops {
+            assert!(
+                !map.blocked(drop.x, drop.y, TROOP_RADIUS),
+                "{arena}: {drop:?} is blocked"
+            );
+        }
+    }
 }
 
 fn tick_clock(hand: &Hand, seconds: f64) {
@@ -108,6 +142,7 @@ fn gopher(id: u32, x: f64, y: f64, hp: u8) -> Troop {
         flags: 0,
         adjective: 0,
         noun: 0,
+        class: 0,
     }
 }
 

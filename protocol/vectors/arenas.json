@@ -1,0 +1,46 @@
+{
+    "order": ["forest", "desert", "snow", "swamp", "ruins"],
+    "classes": ["grunt", "heavy", "scout", "sniper", "medic"],
+    "cases": [
+        {
+            "battle": -3601,
+            "arena": "swamp"
+        },
+        {
+            "battle": -3600,
+            "arena": "ruins"
+        },
+        {
+            "battle": -1,
+            "arena": "ruins"
+        },
+        {
+            "battle": 0,
+            "arena": "forest"
+        },
+        {
+            "battle": 3600,
+            "arena": "desert"
+        },
+        {
+            "battle": 1796659200,
+            "arena": "snow"
+        },
+        {
+            "battle": 1796662800,
+            "arena": "swamp"
+        },
+        {
+            "battle": 1796677200,
+            "arena": "snow"
+        },
+        {
+            "battle": 1796680799,
+            "arena": "snow"
+        },
+        {
+            "battle": 1796691600,
+            "arena": "desert"
+        }
+    ]
+}

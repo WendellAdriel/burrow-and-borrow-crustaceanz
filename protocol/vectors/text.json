@@ -11,12 +11,19 @@
     "server": [
         {
             "type": "welcome",
-            "protocol": 2,
-            "server": "gopherz"
+            "protocol": 3,
+            "server": "gopherz",
+            "arena": "snow"
         },
         {
             "type": "battle",
             "id": 1796659200,
+            "arena": "snow",
+            "airdrop": {
+                "x": 4000,
+                "y": 1300,
+                "kind": "overshield"
+            },
             "startedAt": "2026-12-07T16:00:00Z",
             "endsAt": "2026-12-07T17:00:00Z",
             "linkUp": true,
@@ -119,6 +126,8 @@
         {
             "type": "battle",
             "id": 1796659200,
+            "arena": "snow",
+            "airdrop": null,
             "startedAt": "2026-12-07T16:00:00Z",
             "endsAt": "2026-12-07T17:00:00Z",
             "linkUp": false,
@@ -197,7 +206,7 @@
     "link": [
         {
             "type": "hello",
-            "protocol": 2,
+            "protocol": 3,
             "faction": "crustaceanz"
         },
         {
@@ -308,6 +317,12 @@
     "stats": [
         {
             "id": 1796659200,
+            "arena": "snow",
+            "airdrop": {
+                "x": 4000,
+                "y": 1300,
+                "kind": "overshield"
+            },
             "startedAt": "2026-12-07T16:00:00Z",
             "endsAt": "2026-12-07T17:00:00Z",
             "linkUp": true,
@@ -409,6 +424,8 @@
         },
         {
             "id": 1796659200,
+            "arena": "snow",
+            "airdrop": null,
             "startedAt": "2026-12-07T16:00:00Z",
             "endsAt": "2026-12-07T17:00:00Z",
             "linkUp": false,

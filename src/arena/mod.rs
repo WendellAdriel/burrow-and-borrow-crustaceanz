@@ -25,9 +25,9 @@ pub use frame::{
 };
 pub use game::{Game, Limits, Refused, Seat};
 pub use link::{Event, LinkTick, decode_link_tick, encode_link_tick};
-pub use map::{Map, Obstacle, PowerUpKind, PowerUpSpot, Rect, Spawns};
+pub use map::{ARENAS, Map, Obstacle, PowerUpKind, PowerUpSpot, Rect, Spawns, Spot, Zone, ZoneKind, arena_for};
 pub use messages::{
-    Ace, Battle, Faction, Lead, LeadCount, LinkMessage, LinkStats, Meter, PerFaction, Reported, Runtime, ServerMessage,
-    Totals, Veteran, ViewerMessage,
+    Ace, Airdrop, Battle, Faction, Lead, LeadCount, LinkMessage, LinkStats, Meter, PerFaction, Reported, Runtime,
+    ServerMessage, Totals, Veteran, ViewerMessage,
 };
 pub use tags::tag;

@@ -109,6 +109,8 @@ pub struct Reported<T> {
 #[serde(rename_all = "camelCase")]
 pub struct Battle {
     pub id: i64,
+    pub arena: String,
+    pub airdrop: Option<Airdrop>,
     pub started_at: String,
     pub ends_at: String,
     pub link_up: bool,
@@ -123,6 +125,14 @@ pub struct Battle {
     pub veteran: Option<Veteran>,
     pub runtime: Reported<Runtime>,
     pub meters: Reported<Meter>,
+}
+
+/// The crate waiting on the map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Airdrop {
+    pub x: f64,
+    pub y: f64,
+    pub kind: String,
 }
 
 /// One faction's battle so far, sent over the link once a second and once more, `final`, when the
@@ -154,7 +164,11 @@ pub enum ViewerMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerMessage {
-    Welcome { protocol: u8, server: Faction },
+    Welcome {
+        protocol: u8,
+        server: Faction,
+        arena: String,
+    },
     Battle(Box<Battle>),
 }
 

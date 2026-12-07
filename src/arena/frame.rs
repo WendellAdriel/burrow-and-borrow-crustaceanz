@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 
 /// Wire format version from `protocol/PROTOCOL.md`.
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 3;
 
 pub const FLAG_REINFORCEMENT: u8 = 1 << 0;
 pub const FLAG_SHIELD: u8 = 1 << 1;
@@ -57,6 +57,7 @@ pub struct Troop {
     pub flags: u8,
     pub adjective: u8,
     pub noun: u8,
+    pub class: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,7 +148,7 @@ pub(super) fn put_troop(buf: &mut Vec<u8>, troop: &Troop) {
     put_position(buf, troop.x);
     put_position(buf, troop.y);
     put_angle(buf, troop.angle);
-    buf.extend_from_slice(&[troop.hp, troop.flags, troop.adjective, troop.noun]);
+    buf.extend_from_slice(&[troop.hp, troop.flags, troop.adjective, troop.noun, troop.class]);
 }
 
 pub(super) fn put_count_u16(buf: &mut Vec<u8>, count: usize) {
@@ -229,6 +230,7 @@ impl<'a> Reader<'a> {
             flags: self.u8()?,
             adjective: self.u8()?,
             noun: self.u8()?,
+            class: self.u8()?,
         })
     }
 

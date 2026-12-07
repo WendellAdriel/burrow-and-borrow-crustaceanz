@@ -514,6 +514,12 @@ pub(super) fn apply(troop: &mut Fighter, kind: PowerUpKind, now: f64, totals: &m
     match kind {
         PowerUpKind::Speed => troop.speed_until = now + POWER_UP_EFFECT,
         PowerUpKind::Rapid => troop.rapid_until = now + POWER_UP_EFFECT,
+        // Phase 4 of the classes and arenas plan gives these their effects.
+        PowerUpKind::Medkit
+        | PowerUpKind::Damage
+        | PowerUpKind::Ricochet
+        | PowerUpKind::Overshield
+        | PowerUpKind::Rally => {}
     }
 }
 
@@ -525,5 +531,10 @@ pub(super) fn power_up_wire(kind: PowerUpKind) -> u8 {
     match kind {
         PowerUpKind::Speed => 1,
         PowerUpKind::Rapid => 2,
+        PowerUpKind::Medkit => 3,
+        PowerUpKind::Damage => 4,
+        PowerUpKind::Ricochet => 5,
+        PowerUpKind::Overshield => 6,
+        PowerUpKind::Rally => 7,
     }
 }

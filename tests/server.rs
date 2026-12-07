@@ -43,7 +43,7 @@ async fn a_viewer_sees_the_troops_in_its_view_and_the_whole_battle_on_the_minima
     let welcome: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(
         welcome,
-        json!({ "type": "welcome", "protocol": 2, "server": "crustaceanz" })
+        json!({ "type": "welcome", "protocol": 3, "server": "crustaceanz", "arena": "forest" })
     );
 
     let spawn_zone = r#"{"type":"view","x":7620,"y":2000,"w":300,"h":1000}"#;
@@ -211,11 +211,11 @@ async fn the_link_greets_the_peer_and_refuses_another_faction(app: Application) 
 
     assert_eq!(
         socket.next().await.unwrap().unwrap(),
-        Message::text(r#"{"type":"hello","protocol":2,"faction":"crustaceanz"}"#)
+        Message::text(r#"{"type":"hello","protocol":3,"faction":"crustaceanz"}"#)
     );
     socket
         .send(Message::text(
-            r#"{"type":"hello","protocol":2,"faction":"crustaceanz"}"#,
+            r#"{"type":"hello","protocol":3,"faction":"crustaceanz"}"#,
         ))
         .await
         .unwrap();
@@ -232,7 +232,7 @@ async fn the_link_carries_ticks_both_ways(app: Application) {
         .unwrap();
     socket.next().await.unwrap().unwrap();
     socket
-        .send(Message::text(r#"{"type":"hello","protocol":2,"faction":"gopherz"}"#))
+        .send(Message::text(r#"{"type":"hello","protocol":3,"faction":"gopherz"}"#))
         .await
         .unwrap();
     let gopher = Troop {
@@ -244,6 +244,7 @@ async fn the_link_carries_ticks_both_ways(app: Application) {
         flags: 0,
         adjective: 0,
         noun: 0,
+        class: 0,
     };
     let mut buf = Vec::new();
     encode_link_tick(
@@ -354,7 +355,7 @@ async fn link(address: SocketAddr) -> Socket {
         .unwrap();
     socket.next().await.unwrap().unwrap();
     socket
-        .send(Message::text(r#"{"type":"hello","protocol":2,"faction":"gopherz"}"#))
+        .send(Message::text(r#"{"type":"hello","protocol":3,"faction":"gopherz"}"#))
         .await
         .unwrap();
     socket

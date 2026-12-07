@@ -1,8 +1,8 @@
 use std::fmt::Write;
 
 use app::arena::{
-    Battle, Dot, Event, Faction, Frame, LinkMessage, LinkTick, Map, Obstacle, Rect, ServerMessage, Troop,
-    ViewerMessage, decode_link_tick, encode_frame, encode_link_tick, encode_minimap, tag,
+    ARENAS, Battle, Dot, Event, Faction, Frame, LinkMessage, LinkTick, Map, Obstacle, Rect, ServerMessage, Troop,
+    ViewerMessage, Zone, arena_for, decode_link_tick, encode_frame, encode_link_tick, encode_minimap, tag,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -177,27 +177,96 @@ fn text_messages_match_the_vectors() {
 }
 
 #[test]
-fn the_map_keeps_everything_inside_the_arena() {
-    let map = Map::load().unwrap();
-    let inside = |x: f64, y: f64, w: f64, h: f64| x >= 0.0 && y >= 0.0 && x + w <= map.width && y + h <= map.height;
+fn every_arena_keeps_everything_inside_and_mirrored() {
+    for arena in ARENAS {
+        let map = Map::load(arena).unwrap();
+        let inside = |x: f64, y: f64, w: f64, h: f64| x >= 0.0 && y >= 0.0 && x + w <= map.width && y + h <= map.height;
+        let mirrored = |x: f64| map.width - x;
 
-    assert_eq!((map.width, map.height), (8000.0, 5000.0));
-    assert!(!map.obstacles.is_empty() && !map.power_ups.is_empty());
-    for obstacle in &map.obstacles {
-        let fits = match *obstacle {
-            Obstacle::Rect(Rect { x, y, w, h }) => inside(x, y, w, h),
-            Obstacle::Circle { x, y, r } => inside(x - r, y - r, 2.0 * r, 2.0 * r),
-        };
-        assert!(fits, "{obstacle:?} leaves the arena");
+        assert_eq!(map.arena, arena);
+        assert_eq!((map.width, map.height), (8000.0, 5000.0));
+        assert!(!map.obstacles.is_empty() && !map.power_ups.is_empty() && map.airdrops.len() == 6);
+        for obstacle in &map.obstacles {
+            let (fits, mirror) = match *obstacle {
+                Obstacle::Rect(Rect { x, y, w, h }) => (
+                    inside(x, y, w, h),
+                    Obstacle::Rect(Rect {
+                        x: mirrored(x) - w,
+                        y,
+                        w,
+                        h,
+                    }),
+                ),
+                Obstacle::Circle { x, y, r } => (
+                    inside(x - r, y - r, 2.0 * r, 2.0 * r),
+                    Obstacle::Circle { x: mirrored(x), y, r },
+                ),
+            };
+            assert!(fits, "{arena}: {obstacle:?} leaves the arena");
+            assert!(map.obstacles.contains(&mirror), "{arena}: {obstacle:?} has no mirror");
+        }
+        for spawn in [&map.spawns.gopherz, &map.spawns.crustaceanz] {
+            assert!(
+                inside(spawn.x, spawn.y, spawn.w, spawn.h),
+                "{arena}: {spawn:?} leaves the arena"
+            );
+        }
+        for (index, spot) in map.power_ups.iter().enumerate() {
+            assert!(
+                usize::from(spot.id) == index && inside(spot.x, spot.y, 0.0, 0.0),
+                "{arena}: {spot:?}"
+            );
+            assert!(
+                map.power_ups
+                    .iter()
+                    .any(|other| other.kind == spot.kind && other.x == mirrored(spot.x) && other.y == spot.y),
+                "{arena}: {spot:?} has no mirror"
+            );
+        }
+        for zone in &map.zones {
+            let mirror = Zone {
+                x: mirrored(zone.x) - zone.w,
+                ..zone.clone()
+            };
+            assert!(
+                inside(zone.x, zone.y, zone.w, zone.h),
+                "{arena}: {zone:?} leaves the arena"
+            );
+            assert!(map.zones.contains(&mirror), "{arena}: {zone:?} has no mirror");
+        }
+        for drop in &map.airdrops {
+            assert!(
+                drop.x == map.width / 2.0 && inside(drop.x, drop.y, 0.0, 0.0),
+                "{arena}: {drop:?}"
+            );
+        }
     }
-    for spawn in [&map.spawns.gopherz, &map.spawns.crustaceanz] {
-        assert!(inside(spawn.x, spawn.y, spawn.w, spawn.h), "{spawn:?} leaves the arena");
-    }
-    for (index, spot) in map.power_ups.iter().enumerate() {
-        assert!(
-            usize::from(spot.id) == index && inside(spot.x, spot.y, 0.0, 0.0),
-            "{spot:?}"
-        );
+}
+
+#[test]
+fn an_unknown_arena_does_not_load() {
+    assert!(Map::load("moon").is_err());
+}
+
+#[derive(Deserialize)]
+struct ArenaVectors {
+    order: Vec<String>,
+    cases: Vec<ArenaCase>,
+}
+
+#[derive(Deserialize)]
+struct ArenaCase {
+    battle: i64,
+    arena: String,
+}
+
+#[test]
+fn each_battle_is_fought_in_the_arena_of_its_hour() {
+    let vectors = load::<ArenaVectors>("arenas.json");
+
+    assert_eq!(vectors.order, ARENAS);
+    for case in vectors.cases {
+        assert_eq!(arena_for(case.battle), case.arena, "battle {}", case.battle);
     }
 }
 
@@ -214,6 +283,7 @@ fn bad_numbers_encode_safely() {
             flags: 0,
             adjective: 0,
             noun: 0,
+            class: 0,
         }],
         events: vec![Event::Bullet {
             bullet_id: 2,

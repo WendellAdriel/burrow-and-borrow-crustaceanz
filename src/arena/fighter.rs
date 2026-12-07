@@ -35,6 +35,7 @@ pub(super) struct Fighter {
     pub(super) id: u32,
     pub(super) adjective: u8,
     pub(super) noun: u8,
+    pub(super) class: u8,
     pub(super) reinforcement: bool,
 
     pub(super) x: f64,
@@ -62,6 +63,7 @@ impl Fighter {
             id,
             adjective,
             noun,
+            class: 0,
             reinforcement,
             x: 0.0,
             y: 0.0,
@@ -115,6 +117,7 @@ impl Fighter {
             flags: self.flags(now),
             adjective: self.adjective,
             noun: self.noun,
+            class: self.class,
         }
     }
 }

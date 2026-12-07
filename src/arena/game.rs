@@ -115,7 +115,7 @@ impl Game {
         };
 
         Ok(Self {
-            world: RwLock::new(World::new(Map::load()?, sides, clock)),
+            world: RwLock::new(World::new(Map::load("forest")?, sides, clock)),
             ticks: watch::channel(0).0,
             limits,
             sockets: Mutex::default(),
@@ -321,6 +321,7 @@ impl Game {
         let welcome = ServerMessage::Welcome {
             protocol: PROTOCOL_VERSION,
             server: Faction::Crustaceanz,
+            arena: self.read().map.arena.clone(),
         };
         if !self.send_text(&mut socket, &welcome).await {
             return;
