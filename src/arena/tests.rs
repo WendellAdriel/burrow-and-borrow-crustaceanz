@@ -1,6 +1,6 @@
 //! Engine tests. Expected numbers come from the war rules: radius 20, speed 260/s, bullets 900/s for
 //! 900 units, 20 damage, a shot every 250 ms (125 ms with Rapid Fire), a 15 s special cooldown, a
-//! 2 s shield, and no respawns. Spots come from protocol/map.json, the same ones the Gopherz tests
+//! 1 s shield, and no respawns. Spots come from protocol/map.json, the same ones the Gopherz tests
 //! use: the lane along y 200 from x 500 to 1600 is clear, and the log at x 1802, y 3857 has open
 //! ground to its left.
 
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::battle::Clock;
-use super::engine::{MAX_HP, NotAdded, SHIELD_TIME, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
+use super::engine::{MAX_HP, NotAdded, SPAWN_PROTECTION, Shot, Sides, TICK_RATE, World, active};
 use super::fighter::Input;
 use super::game::Budget;
 use super::view::View;
@@ -235,7 +235,7 @@ fn fire_rate_is_enforced_and_shots_counted() {
 }
 
 #[test]
-fn borrow_checker_shields_for_two_seconds_every_fifteen() {
+fn borrow_checker_shields_for_one_second_every_fifteen() {
     let mut world = world(0);
     let id = place(&mut world, LANE.0, LANE.1);
     steer(
@@ -250,14 +250,20 @@ fn borrow_checker_shields_for_two_seconds_every_fifteen() {
     run(&mut world, 0.05);
     assert_eq!(world.battle.totals.specials, 1);
     assert_ne!(world.troops[&id].flags(world.now) & FLAG_SHIELD, 0);
-    run(&mut world, SHIELD_TIME);
+    run(&mut world, 0.9);
+    assert_ne!(
+        world.troops[&id].flags(world.now) & FLAG_SHIELD,
+        0,
+        "the shield dropped before 1 s"
+    );
+    run(&mut world, 0.1);
     assert_eq!(
         world.troops[&id].flags(world.now) & FLAG_SHIELD,
         0,
-        "the shield lasted past 2 s"
+        "the shield lasted past 1 s"
     );
 
-    run(&mut world, 12.95);
+    run(&mut world, 13.95);
     assert_eq!(world.battle.totals.specials, 1, "a special before the cooldown ended");
     run(&mut world, 0.05);
     assert_eq!(world.battle.totals.specials, 2);
