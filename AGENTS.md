@@ -1,6 +1,6 @@
-# Laravel for Rust Application
+# Laravel Rust Application
 
-This is the Crustaceanz game server for Burrow & Borrow, a Laravel for Rust application with no frontend. The Burrow & Borrow client (`WendellAdriel/burrow-and-borrow`) hosts the watch page and the history, and connects here over WebSockets. The Gopherz server (`WendellAdriel/burrow-and-borrow-gopherz`) links to this one so both factions fight on one battlefield.
+This is the Crustaceanz game server for Burrow & Borrow, a Laravel Rust application with no frontend. The Burrow & Borrow client (`WendellAdriel/burrow-and-borrow`) hosts the watch page and the history, and connects here over WebSockets. The Gopherz server (`WendellAdriel/burrow-and-borrow-gopherz`) links to this one so both factions fight on one battlefield.
 
 ## Project Layout
 
@@ -24,7 +24,7 @@ This is the Crustaceanz game server for Burrow & Borrow, a Laravel for Rust appl
 
 ## Conventions
 
-- Check the installed framework docs first. Never guess Laravel for Rust APIs from Laravel PHP or other Rust frameworks—use the `writing-laravel-rust-apps` skill to locate and read the exact Markdown docs for the installed `laravel-rust` version.
+- Check the installed framework docs first. Never guess Laravel Rust APIs from Laravel PHP or other Rust frameworks—use the `writing-laravel-rust-apps` skill to locate and read the exact Markdown docs for the installed `laravel-rust` version.
 - Check sibling files before adding new code and match the application's existing patterns. Be disciplined about creating new folders—organize cleanly by domain, keep a model's factory and policy in the same file as the model, and group small sets of events or listeners together rather than splitting every type into its own file.
 - Keep handlers lean and resource-oriented, using standard CRUD actions (`index`, `show`, `create`, `store`, `edit`, `update`, `destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler module rather than adding custom verb functions to an existing resource.
 - Write expressive, direct, idiomatic Rust. Favor clear domain names, short cohesive functions, and shallow structure over layers of indirection (no speculative repositories or abstract wrappers). Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
