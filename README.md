@@ -25,7 +25,18 @@ Measured on 2026-12-08 in a 2-CPU Linux sandbox, both servers on one machine as 
 | Gopherz | Go 1.27 | about 297 goroutines | 36 to 38 MB | 5 to 8% of one CPU | about 360 µs | 409 µs | 390 to 510 KB/s |
 | Crustaceanz | Rust 1.100 | about 245 Tokio tasks | 43 to 46 MB | 5 to 6% of one CPU | about 320 µs | 647 µs | 420 to 550 KB/s |
 
-All 80 viewers stayed open and each got about 9.8 frames a second at about 9 KB/s. A step must finish within 50 ms, so 200 a side leaves plenty of room. With classes, the Go server stepped a little faster than in the Grunt-only war and the Rust server about 10% slower. Laravel Cloud numbers on `flex-512mb` will follow the first deploy.
+All 80 viewers stayed open and each got about 9.8 frames a second at about 9 KB/s. A step must finish within 50 ms, so 200 a side leaves plenty of room. With classes, the Go server stepped a little faster than in the Grunt-only war and the Rust server about 10% slower.
+
+### On Laravel Cloud
+
+Measured on 2026-12-08 on the live apps, each one `flex-512mb` replica, the smallest app instance size Cloud offers, both in `us-east-2`. One address added troops of every class as fast as the per-class waits allow, and troops died about as fast as they arrived, so each side held 30 to 90 troops. 40 viewer sockets per server, 20 from each of two addresses, watched for 55 s.
+
+| Server | Tasks | RAM (RSS) | CPU | Step, mean of samples | Step, worst sample | Sent |
+| --- | --- | --- | --- | --- | --- | --- |
+| Gopherz | 171 to 188 goroutines | about 32 MB | 3 to 4% of one CPU | about 185 µs | 217 µs | 217 to 263 KB/s |
+| Crustaceanz | 74 to 87 Tokio tasks | about 31 MB | 2 to 2.5% of one CPU | about 90 µs | 119 µs | 188 to 256 KB/s |
+
+All 80 viewers stayed open and each got about 9.7 frames a second at about 3 KB/s.
 
 ## Running locally
 
