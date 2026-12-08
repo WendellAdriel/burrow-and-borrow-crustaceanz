@@ -8,12 +8,16 @@ use std::time::Instant;
 use super::airdrop::AIRDROP_GOPHERZ;
 use super::battle::{Clock, Running};
 use super::classes::{
-    BASE_ROTATION, CLASS_HEAVY, CLASS_MEDIC, HEAL_RANGE, HEAL_RATE, MAX_HEAVIES, MAX_RADIUS, class_of,
+    BASE_ROTATION, CLASS_HEAVY, CLASS_MEDIC, HEAL_RANGE, HEAL_RATE, ICE_GRIP, MAX_HEAVIES, MAX_RADIUS, WATER_SLOW,
+    class_of,
 };
 use super::fighter::Fighter;
 use super::geometry::segment_circle;
 use super::peer::Peer;
-use super::{CRUSTACEAN_BIT, Event, FLAG_DAMAGE, FLAG_RICOCHET, LinkStats, Map, Meter, PowerUpKind, Totals, Troop};
+use super::{
+    CRUSTACEAN_BIT, Event, FLAG_DAMAGE, FLAG_RICOCHET, LinkStats, Map, Meter, PowerUpKind, Totals, Troop, ZoneKind,
+    arena_for,
+};
 
 // War rules, shared with the Gopherz server.
 pub const TICK_RATE: u32 = 20;
@@ -200,21 +204,14 @@ pub(super) struct World {
 
 impl World {
     pub(super) fn new(map: Map, sides: Sides, clock: Clock) -> Self {
-        let (mut power_ups, mut peer_power_ups): (Vec<Spot>, Vec<Spot>) = map
-            .power_ups
-            .iter()
-            .map(|spot| Spot {
-                id: spot.id,
-                kind: spot.kind,
-                x: spot.x,
-                y: spot.y,
-                waiting: spot.id % 2 == 1,
-                respawn_at: 0.0,
-            })
-            .partition(|spot| spot.id % 2 == 1);
-        power_ups.push(Spot::airdrop(super::airdrop::AIRDROP_CRUSTACEANZ));
-        peer_power_ups.push(Spot::airdrop(AIRDROP_GOPHERZ));
         let battle = Running::new(clock.hour());
+        // The hour may have turned since the caller picked the map, so the battle's own arena wins.
+        let map = if map.arena == arena_for(battle.id) {
+            map
+        } else {
+            Map::load(arena_for(battle.id)).expect("protocol/maps is tested to parse")
+        };
+        let (power_ups, peer_power_ups) = spots(&map, false);
 
         Self {
             map,
@@ -344,8 +341,17 @@ impl World {
         self.bullets.list.clear();
         self.battle = Running::new(next);
         self.peer.stats = None;
+        self.load(arena_for(next));
 
         stats
+    }
+
+    /// Makes the arena's map the battlefield, with every power-up spot waiting: ours, and the
+    /// peer's while the link is up, since its battle starts the same way.
+    fn load(&mut self, arena: &str) {
+        let map = Map::load(arena).expect("protocol/maps is tested to parse");
+        (self.power_ups, self.peer.power_ups) = spots(&map, self.linked());
+        self.map = map;
     }
 
     /// Removes the troops that died in the previous step; the link tick listed them dead once.
@@ -583,13 +589,29 @@ fn update(
 
     let class = class_of(troop.class);
     let input = troop.controls.get();
-    if input.move_power > 0 {
-        let mut speed = class.speed * f64::from(input.move_power) / 255.0;
-        if active(now, troop.speed_until) {
-            speed *= SPEED_BOOST;
+    let mut speed = class.speed * f64::from(input.move_power) / 255.0;
+    if active(now, troop.speed_until) {
+        speed *= SPEED_BOOST;
+    }
+    let zone = map.zone_at(troop.x, troop.y);
+    if zone == Some(ZoneKind::Water) {
+        speed *= WATER_SLOW;
+    }
+    let (want_x, want_y) = (input.move_angle.cos() * speed, input.move_angle.sin() * speed);
+    if zone == Some(ZoneKind::Ice) {
+        let grip = (ICE_GRIP * dt).min(1.0);
+        troop.vx += (want_x - troop.vx) * grip;
+        troop.vy += (want_y - troop.vy) * grip;
+    } else {
+        (troop.vx, troop.vy) = (want_x, want_y);
+    }
+    if troop.vx != 0.0 || troop.vy != 0.0 {
+        let (from_x, from_y) = (troop.x, troop.y);
+        (troop.x, troop.y) = map.push(troop.x + troop.vx * dt, troop.y + troop.vy * dt, class.radius);
+        // On ice a wall takes the speed it stops, so the troop slides along it instead of pressing on.
+        if zone == Some(ZoneKind::Ice) && dt > 0.0 {
+            (troop.vx, troop.vy) = ((troop.x - from_x) / dt, (troop.y - from_y) / dt);
         }
-        let (dx, dy) = (input.move_angle.cos() * speed * dt, input.move_angle.sin() * speed * dt);
-        (troop.x, troop.y) = map.push(troop.x + dx, troop.y + dy, class.radius);
     }
     troop.angle = input.aim_angle;
 
@@ -681,6 +703,27 @@ pub(super) fn apply(troop: &mut Fighter, kind: PowerUpKind, now: f64, totals: &m
         PowerUpKind::Overshield => troop.overshield = OVERSHIELD_POINTS,
         PowerUpKind::Rally => {}
     }
+}
+
+/// A map's power-up spots and both airdrop crates, ours and the peer's. Ours start waiting, and the
+/// peer's when `peer_waiting`.
+fn spots(map: &Map, peer_waiting: bool) -> (Vec<Spot>, Vec<Spot>) {
+    let (mut ours, mut theirs): (Vec<Spot>, Vec<Spot>) = map
+        .power_ups
+        .iter()
+        .map(|spot| Spot {
+            id: spot.id,
+            kind: spot.kind,
+            x: spot.x,
+            y: spot.y,
+            waiting: spot.id % 2 == 1 || peer_waiting,
+            respawn_at: 0.0,
+        })
+        .partition(|spot| spot.id % 2 == 1);
+    ours.push(Spot::airdrop(super::airdrop::AIRDROP_CRUSTACEANZ));
+    theirs.push(Spot::airdrop(AIRDROP_GOPHERZ));
+
+    (ours, theirs)
 }
 
 pub(super) fn faction_of(id: u32) -> u8 {

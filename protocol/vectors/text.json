@@ -19,6 +19,7 @@
             "type": "battle",
             "id": 1796659200,
             "arena": "snow",
+            "sandstorm": false,
             "airdrop": {
                 "x": 4000,
                 "y": 1300,
@@ -203,6 +204,7 @@
             "type": "battle",
             "id": 1796659200,
             "arena": "snow",
+            "sandstorm": false,
             "airdrop": null,
             "startedAt": "2026-12-07T16:00:00Z",
             "endsAt": "2026-12-07T17:00:00Z",
@@ -538,6 +540,7 @@
         {
             "id": 1796659200,
             "arena": "snow",
+            "sandstorm": false,
             "airdrop": {
                 "x": 4000,
                 "y": 1300,
@@ -721,6 +724,7 @@
         {
             "id": 1796659200,
             "arena": "snow",
+            "sandstorm": false,
             "airdrop": null,
             "startedAt": "2026-12-07T16:00:00Z",
             "endsAt": "2026-12-07T17:00:00Z",

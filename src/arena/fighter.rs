@@ -44,6 +44,9 @@ pub(super) struct Fighter {
     pub(super) x: f64,
     pub(super) y: f64,
     pub(super) angle: f64,
+    /// The troop's velocity, which ice only changes slowly.
+    pub(super) vx: f64,
+    pub(super) vy: f64,
     pub(super) hp: u8,
     pub(super) alive: bool,
     pub(super) born_at: f64,
@@ -77,6 +80,8 @@ impl Fighter {
             x: 0.0,
             y: 0.0,
             angle: 0.0,
+            vx: 0.0,
+            vy: 0.0,
             hp: 0,
             alive: false,
             born_at: 0.0,

@@ -111,6 +111,14 @@ pub struct Map {
 }
 
 impl Map {
+    /// The kind of terrain zone at the point, `None` for plain ground.
+    pub(super) fn zone_at(&self, x: f64, y: f64) -> Option<ZoneKind> {
+        self.zones
+            .iter()
+            .find(|z| x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h)
+            .map(|z| z.kind)
+    }
+
     /// Parses the arena's map from `protocol/maps`, compiled into the binary.
     ///
     /// # Errors

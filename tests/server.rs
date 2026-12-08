@@ -43,7 +43,8 @@ async fn a_viewer_sees_the_troops_in_its_view_and_the_whole_battle_on_the_minima
     let welcome: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(
         welcome,
-        json!({ "type": "welcome", "protocol": 3, "server": "crustaceanz", "arena": "forest" })
+        // The arena follows the running hour, so the welcome names the battle's.
+        json!({ "type": "welcome", "protocol": 3, "server": "crustaceanz", "arena": game.stats().arena })
     );
 
     let spawn_zone = r#"{"type":"view","x":7620,"y":2000,"w":300,"h":1000}"#;

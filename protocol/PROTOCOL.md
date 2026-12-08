@@ -181,6 +181,7 @@ The `battle` message, `GET /stats` (the same object without `type`), and saved b
 {
     "id": 1796659200,
     "arena": "snow",
+    "sandstorm": false,
     "airdrop": { "x": 4000, "y": 1300, "kind": "overshield" },
     "startedAt": "2026-12-07T16:00:00Z",
     "endsAt": "2026-12-07T17:00:00Z",
@@ -295,6 +296,9 @@ A meter is one server's numbers right now: `{ "runtime": "go1.27.4", "rssBytes":
 - **Power-ups**: the server that owns a power-up spawns it and resolves claims first come, first served. Gopherz owns even IDs and Crustaceanz odd IDs, each on its own half of the map. A troop touching another server's power-up makes its server send `claim`, at most once per power-up until it hears back. The owner answers every claim it grants, and its own pickups, with `pickup`. A claim answered by a `pickup` for someone else, or by no `pickup` within 1 s, was refused. Effects start only on `pickup`. A spot's power-up comes back with `spawn` 20 s after a pickup.
 - **Effects**: speed, rapid fire, damage and ricochet last 8 s on the troop. A medkit heals 50 HP, up to the troop's class HP. An overshield absorbs the next 40 damage, then breaks, and a new one tops it back up to 40. A rally banner gives Speed for 4 s to the troop and every living ally within 400 units of it, keeping a longer Speed already running.
 - **Boosted bullets**: a `bullet` event's flags carry the shooter's `damage` and `ricochet` flags when it fired. A damage bullet does twice its class damage. A ricochet bullet bounces once off the first obstacle or arena edge it meets, at the mirrored angle, starting 0.5 units off the surface, and flies on with the rest of its range. It stops at the second one. A bullet that starts inside an obstacle stops there.
+- **Arena change**: at the hour each server loads the new battle's map. Every power-up spot on it starts waiting, its own and the other side's, so no `spawn` is sent for them.
+- **Terrain**: a troop's zone is the one its center is in. In water a troop moves at half its speed. On ice its velocity closes the gap to the one it wants by 2× the gap a second (at most all of it in one step), so it speeds up slowly and slides after it stops. After an obstacle or the edge stops part of its move on ice, its velocity is the move it made. Elsewhere it moves at the velocity it wants.
+- **Sight**: bots see half their class's sight in fog (swamp) and while a sandstorm blows (desert). A sandstorm blows for the first 120 s of every 300 s of the battle, by the wall clock, and `battle.sandstorm` is set meanwhile. Viewers always see everything.
 - **Specials** have a 15 s cooldown. Goroutine Burst fires 12 bullets in a 60° fan around the aim, each sent as a `bullet` event after a `special` event. Borrow Checker sets the `shield` flag for 1 s.
 - **Link loss**: each side keeps its war going against nobody, clears `linkUp`, and forgets the other side's troops, bullets, and power-ups.
 - **Link open**: every time the link opens, including the first time, both sides send `hello`, then a `spawn` for every power-up of theirs waiting to be picked up in their first `tick`.

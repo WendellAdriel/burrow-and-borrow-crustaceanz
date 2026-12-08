@@ -1,6 +1,6 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use super::classes::{CLASS_MEDIC, class_of};
+use super::classes::{CLASS_MEDIC, Class, HAZE_SIGHT, STORM_EVERY, STORM_FOR, class_of};
 use super::engine::World;
 use super::fighter::{Fighter, Input};
 
@@ -47,7 +47,7 @@ impl World {
             .min_by(|a, b| a.1.total_cmp(&b.1));
 
         if let Some((enemy, distance)) = nearest
-            && distance < class.sight
+            && distance < self.sight(&class)
         {
             let aim = (enemy.y - bot.y).atan2(enemy.x - bot.x);
             let move_angle = if distance < class.keep_away {
@@ -75,9 +75,23 @@ impl World {
         (march(PI), true)
     }
 
+    /// How far a bot of the class sees enemies and allies, halved in fog and sandstorms.
+    fn sight(&self, class: &Class) -> f64 {
+        if self.map.fog || self.sandstorm() {
+            class.sight * HAZE_SIGHT
+        } else {
+            class.sight
+        }
+    }
+
+    /// Whether the desert's sandstorm blows now, by the wall clock.
+    pub(super) fn sandstorm(&self) -> bool {
+        self.map.sandstorm && self.battle_seconds().rem_euclid(STORM_EVERY) < STORM_FOR
+    }
+
     /// Heads for the closest ally in sight short of its HP, unless already within `MEDIC_FOLLOW`.
     fn nearest_hurt_ally(&self, bot: &Fighter) -> Option<f64> {
-        let sight = class_of(bot.class).sight;
+        let sight = self.sight(&class_of(bot.class));
         self.troops
             .values()
             .filter(|ally| ally.id != bot.id && ally.alive && ally.hp < class_of(ally.class).hp)

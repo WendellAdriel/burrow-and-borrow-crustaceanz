@@ -90,6 +90,16 @@ const CLASSES: [Class; 5] = [
 
 /// The most Heavies a side has alive at once.
 pub(super) const MAX_HEAVIES: usize = 20;
+/// How much of the gap to its wanted velocity a troop on ice closes a second.
+pub(super) const ICE_GRIP: f64 = 2.0;
+/// A troop's speed in water, as a share of its speed.
+pub(super) const WATER_SLOW: f64 = 0.5;
+/// Bot sight in fog or a sandstorm, as a share of the class's sight.
+pub(super) const HAZE_SIGHT: f64 = 0.5;
+/// A sandstorm blows for `STORM_FOR` seconds of every `STORM_EVERY`, from the start of the battle.
+pub(super) const STORM_EVERY: f64 = 300.0;
+pub(super) const STORM_FOR: f64 = 120.0;
+
 /// The largest class radius, so a bullet's search covers every troop it can touch.
 pub(super) const MAX_RADIUS: f64 = 40.0;
 /// A Medic heals every other ally this close.

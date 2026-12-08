@@ -251,6 +251,7 @@ impl World {
         let mut merged = Battle {
             id: battle.id,
             arena: self.map.arena.clone(),
+            sandstorm: self.sandstorm(),
             airdrop: self.waiting_airdrop(),
             started_at: battle.started_at(),
             ends_at: battle.ends_at(),

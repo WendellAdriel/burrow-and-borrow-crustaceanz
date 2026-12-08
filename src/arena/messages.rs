@@ -114,6 +114,8 @@ pub struct Reported<T> {
 pub struct Battle {
     pub id: i64,
     pub arena: String,
+    /// Set while the desert's sandstorm blows.
+    pub sandstorm: bool,
     pub airdrop: Option<Airdrop>,
     pub started_at: String,
     pub ends_at: String,

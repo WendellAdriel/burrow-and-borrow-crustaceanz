@@ -20,8 +20,8 @@ use super::engine::{NotAdded, Sides, TICK_RATE, World};
 use super::peer::count;
 use super::view::View;
 use super::{
-    Battle, Faction, LinkMessage, Map, Meter, PROTOCOL_VERSION, ServerMessage, Troop, ViewerMessage, decode_link_tick,
-    encode_frame, encode_minimap,
+    Battle, Faction, LinkMessage, Map, Meter, PROTOCOL_VERSION, ServerMessage, Troop, ViewerMessage, arena_for,
+    decode_link_tick, encode_frame, encode_minimap,
 };
 
 /// A socket's message budget is a bucket of `MESSAGE_BURST` messages that refills at
@@ -115,7 +115,7 @@ impl Game {
         };
 
         Ok(Self {
-            world: RwLock::new(World::new(Map::load("forest")?, sides, clock)),
+            world: RwLock::new(World::new(Map::load(arena_for(clock.hour()))?, sides, clock)),
             ticks: watch::channel(0).0,
             limits,
             sockets: Mutex::default(),

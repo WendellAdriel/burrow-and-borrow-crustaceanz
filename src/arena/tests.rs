@@ -19,7 +19,7 @@ use super::view::View;
 use super::{
     ARENAS, Ace, CRUSTACEAN_BIT, Event, FLAG_DAMAGE, FLAG_OVERSHIELD, FLAG_PROTECTED, FLAG_RAPID, FLAG_REINFORCEMENT,
     FLAG_RICOCHET, FLAG_SHIELD, Faction, LeadCount, LinkStats, LinkTick, Map, Meter, PerClass, PowerUpKind, Runtime,
-    Totals, Troop, Veteran,
+    Totals, Troop, Veteran, Zone, ZoneKind,
 };
 
 /// A Gopher: its ID has no Crustacean bit.
@@ -27,8 +27,9 @@ const ENEMY: u32 = 7;
 const LANE: (f64, f64) = (500.0, 200.0);
 /// 160 units left of the log at x 1802; a troop against it stops at x 1782.
 const WALL_START: (f64, f64) = (1642.0, 3887.0);
-/// 2026-12-07 16:30 UTC, half an hour into a battle.
-const HALF_PAST: f64 = 1_796_661_000.0;
+/// 2026-12-07 14:30 UTC, half an hour into a battle in the forest. On that day 14:00 is the forest,
+/// 15:00 the desert, 16:00 the snow and 17:00 the swamp.
+const HALF_PAST: f64 = 1_796_653_800.0;
 
 /// A grunt's HP and radius.
 const MAX_HP: u8 = 100;
@@ -488,7 +489,7 @@ fn every_hour_a_new_battle_starts_from_twenty_troops() {
         last.r#final && last.totals.kills == 5 && last.veteran.is_some(),
         "{last:?}"
     );
-    assert_eq!(world.battle.id, 1_796_662_800);
+    assert_eq!(world.battle.id, 1_796_655_600);
     assert!(!world.troops.contains_key(&old));
     assert_eq!(
         (world.alive(), world.battle.totals.kills, world.battle.totals.fielded),
@@ -1412,4 +1413,122 @@ fn the_airdrop_lands_every_ten_minutes_and_the_sides_take_turns_owning_it() {
     tick_clock(&hand, 600.0);
     run(&mut world, 0.05);
     assert!(!ours(&world).waiting, "the third drop is Gopherz's");
+}
+
+/// Swaps the battlefield for another arena's map, as the hour would.
+fn on_arena(world: &mut World, arena: &str) {
+    world.map = Map::load(arena).unwrap();
+}
+
+/// The first zone of the kind on the Crustaceanz half of the arena's map.
+fn zone_of(world: &World, kind: ZoneKind) -> Zone {
+    world
+        .map
+        .zones
+        .iter()
+        .find(|zone| zone.kind == kind && zone.x > world.map.width / 2.0)
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn at_the_hour_the_next_battle_loads_the_next_arena() {
+    let (mut world, hand) = world_at(20, HALF_PAST + 1799.0);
+    world.open(1);
+    run(&mut world, 0.05);
+    assert_eq!(world.map.arena, "forest");
+
+    tick_clock(&hand, 1.0);
+    world.next_battle(Meter::default());
+    run(&mut world, 0.05);
+
+    let desert = Map::load("desert").unwrap();
+    assert_eq!(
+        (world.map.arena.as_str(), world.merged(None).arena.as_str()),
+        ("desert", "desert")
+    );
+    let (ours, theirs) = (&world.power_ups[0], &world.peer.power_ups[0]);
+    assert!(ours.x == desert.power_ups[1].x && ours.waiting, "{ours:?}");
+    assert!(theirs.x == desert.power_ups[0].x && theirs.waiting, "{theirs:?}");
+    let zone = &desert.spawns.crustaceanz;
+    for troop in world.troops.values() {
+        assert!(
+            troop.x >= zone.x && troop.x <= zone.x + zone.w && troop.y >= zone.y && troop.y <= zone.y + zone.h,
+            "troop at ({}, {}), want inside {zone:?}",
+            troop.x,
+            troop.y
+        );
+    }
+}
+
+#[test]
+fn on_ice_a_troop_speeds_up_slowly_and_slides_after_it_stops() {
+    let mut world = world(0);
+    on_arena(&mut world, "snow");
+    let ice = zone_of(&world, ZoneKind::Ice);
+    let start = ice.x + 40.0;
+    let id = place(&mut world, start, ice.y + ice.h / 2.0);
+    steer(&world, id, walk(0.0));
+
+    run(&mut world, 0.2);
+    let moved = world.troops[&id].x - start;
+    assert!(
+        moved < 26.0,
+        "moved {moved} in 0.2 s on ice, want under half the 52 units on ground"
+    );
+    run(&mut world, 0.8);
+    let stopped_at = world.troops[&id].x;
+    steer(&world, id, Input::default());
+    run(&mut world, 0.5);
+    let x = world.troops[&id].x;
+    assert!(
+        x - stopped_at >= 50.0,
+        "slid {} units in 0.5 s after stopping",
+        x - stopped_at
+    );
+    assert!(
+        x <= ice.x + ice.w,
+        "the troop slid off the ice zone; the test's numbers are off"
+    );
+}
+
+#[test]
+fn in_water_a_troop_wades_at_half_speed() {
+    let mut world = world(0);
+    on_arena(&mut world, "swamp");
+    let water = zone_of(&world, ZoneKind::Water);
+    let start = water.x + water.w / 2.0 - 40.0;
+    let id = place(&mut world, start, water.y + water.h / 2.0);
+    steer(&world, id, walk(0.0));
+
+    run(&mut world, 0.5);
+
+    let moved = world.troops[&id].x - start;
+    assert!(near(moved, 65.0), "moved {moved} in 0.5 s of water, want 65");
+}
+
+/// Whether a grunt at the open spot fights a Gopher 600 units to its left, past half of its 900
+/// sight.
+fn sees(world: &mut World) -> bool {
+    let (x, y) = (7750.0, 300.0);
+    let id = place(world, x, y);
+    world.peer.troops.insert(ENEMY, gopher(ENEMY, x - 600.0, y, 100));
+
+    world.decide(&world.troops[&id]).0.fire
+}
+
+#[test]
+fn fog_and_sandstorms_halve_bot_sight() {
+    let mut forest = world(0);
+    let mut swamp = world(0);
+    on_arena(&mut swamp, "swamp");
+    // The desert hour starts at 15:00, and its sandstorm blows for the first 2 minutes of every 5.
+    let (mut storm, _) = world_at(0, HALF_PAST + 1890.0);
+    on_arena(&mut storm, "desert");
+    let (mut calm, _) = world_at(0, HALF_PAST + 2010.0);
+    on_arena(&mut calm, "desert");
+
+    let seen = [sees(&mut forest), sees(&mut swamp), sees(&mut storm), sees(&mut calm)];
+    assert_eq!(seen, [true, false, false, true], "forest, fog, sandstorm, calm desert");
+    assert!(storm.merged(None).sandstorm && !calm.merged(None).sandstorm);
 }
