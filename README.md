@@ -11,20 +11,21 @@ Watch it at **https://burrow-and-borrow.laravel.cloud**. Opening this server's o
 - **A server tick is the war loop.** The app registers two Laravel ticks inside the web server process: `arena-step` runs 20 times a second and `arena-meter` measures the process and sends viewers the battle stats once a second. The step moves every crab and bullet under one `RwLock<World>`, applies hits on crabs, and ends the battle at the top of each UTC hour.
 - **A Tokio task per crab.** Every troop is a bot with its own task that picks a target after each step, then walks and shoots. Every viewer gets a task that renders the part of the map they look at into a binary frame 10 times a second. A slow browser misses frames and never holds up the step.
 - **Reinforcements.** `POST /troops?class=` adds a crab of the chosen class (grunt, heavy, scout, sniper or medic), a grunt when the class is blank. Each IP address waits per class between adds: 1 s for a grunt, 2 s for a scout, 3 s for a sniper or medic and 5 s for a heavy. A side holds up to `WAR_MAX_TROOPS` alive, at most 20 of them heavies. A side under `WAR_BASE_TROOPS` gets new base troops at once.
+- **Classes, power-ups and arenas.** Each crab has a class with its own size, HP, speed, damage, range and sight (`src/arena/classes.rs`). The map of the running battle comes from its hour, one of five arenas, with ice, water, fog and sandstorms changing how troops move and how far bots see. Power-up spots and the airdrop crate hand out speed, rapid fire, medkits, double damage, rally banners, ricochet bullets and overshields. Every rule is the same on both servers and tested in both, from [`protocol/PROTOCOL.md`](protocol/PROTOCOL.md).
 - **The link.** The Gopherz server dials this server's `/link` socket with `ARENA_LINK_SECRET` as a bearer token. Each side sends a binary `tick` 20 times a second with its own troops and events. Crustaceanz decides hits on crabs, counts Borrow Checker blocks, and sends its totals once a second and its final totals at the hour, so Gopherz can save the battle.
-- **The protocol.** [`protocol/`](protocol) is a copy of the client repo's protocol folder: the spec, the shared map, and golden vectors the codecs are tested against. Update it with `make protocol-sync` from a sibling checkout of the client repo. Never edit it by hand.
+- **The protocol.** [`protocol/`](protocol) is a copy of the client repo's protocol folder: the spec, the five shared maps, and golden vectors the codecs are tested against. Update it with `make protocol-sync` from a sibling checkout of the client repo. Never edit it by hand.
 - **Stats.** `/stats` returns the battle so far: both factions' totals, the heroes, both servers' meters, and the link's round trip.
 
 ## Benchmarks
 
-Measured on 2026-12-07 in a 2-CPU Linux sandbox, both servers on one machine as release builds, so the link's round trip is under 1 ms. Each side held 200 troops, the `WAR_MAX_TROOPS` cap, and each server had 40 viewer sockets looking at a random 1600 × 900 part of the map that moved every 2 s, for 55 s.
+Measured on 2026-12-08 in a 2-CPU Linux sandbox, both servers on one machine as release builds, so the link's round trip is under 1 ms. Each side held 200 troops, the `WAR_MAX_TROOPS` cap, in the base class mix (120 Grunts and 20 each of Heavies, Scouts, Snipers and Medics, so Medics were healing), and each server had 40 viewer sockets looking at a random 1600 × 900 part of the map that moved every 2 s, for 55 s.
 
 | Server | Runtime | Tasks | RAM (RSS) | CPU | Step, mean of samples | Step, worst sample | Sent |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Gopherz | Go 1.27 | about 297 goroutines | 35 to 37 MB | 6 to 9% of one CPU | about 400 µs | 508 µs | 290 to 460 KB/s |
-| Crustaceanz | Rust 1.100 | about 244 Tokio tasks | 40 to 42 MB | 5 to 7% of one CPU | about 290 µs | 637 µs | 340 to 600 KB/s |
+| Gopherz | Go 1.27 | about 297 goroutines | 36 to 38 MB | 5 to 8% of one CPU | about 360 µs | 409 µs | 390 to 510 KB/s |
+| Crustaceanz | Rust 1.100 | about 245 Tokio tasks | 43 to 46 MB | 5 to 6% of one CPU | about 320 µs | 647 µs | 420 to 550 KB/s |
 
-All 80 viewers stayed open and each got about 9.8 frames a second at about 8 KB/s. A step must finish within 50 ms, so 200 a side leaves plenty of room. Laravel Cloud numbers on `flex-512mb` will follow the first deploy.
+All 80 viewers stayed open and each got about 9.8 frames a second at about 9 KB/s. A step must finish within 50 ms, so 200 a side leaves plenty of room. With classes, the Go server stepped a little faster than in the Grunt-only war and the Rust server about 10% slower. Laravel Cloud numbers on `flex-512mb` will follow the first deploy.
 
 ## Running locally
 

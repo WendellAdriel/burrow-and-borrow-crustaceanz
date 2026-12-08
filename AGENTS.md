@@ -10,6 +10,11 @@ This is the Crustaceanz game server for Burrow & Borrow, a Laravel for Rust appl
 - `src/config/` — Application configuration structs (`arena.rs` reads `CLIENT_URL` and `ARENA_LINK_SECRET`).
 - `tests/` — Feature tests (`#[laravel::test]`) and WebSocket tests against a real listener.
 
+## Game rules
+
+- The rules live in `protocol/PROTOCOL.md` and both servers implement them. A rule change lands in the client's `protocol/`, then in both engines with mirrored tests (`arena/*_test.go` in Gopherz, `src/arena/tests.rs` in Crustaceanz), so the two servers never disagree.
+- The five maps in `protocol/maps/` come from the client's `scripts/generate-map.mjs`. Regenerate them with `make map` there rather than editing them.
+
 ## Commands
 
 - Run every check CI runs: `make check` (fmt check, clippy with `-D warnings`, tests, `cargo audit`, `cargo deny check`)
