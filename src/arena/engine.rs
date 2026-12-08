@@ -27,7 +27,7 @@ pub(super) const SPAWN_PROTECTION: f64 = 2.0;
 const BULLET_SPEED: f64 = 900.0;
 
 const SPECIAL_COOLDOWN: f64 = 15.0;
-const SHIELD_TIME: f64 = 1.0;
+const SHIELD_TIME: f64 = 1.25;
 
 pub(super) const POWER_UP_RADIUS: f64 = 15.0;
 const POWER_UP_EFFECT: f64 = 8.0;
